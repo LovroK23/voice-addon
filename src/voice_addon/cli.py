@@ -1,15 +1,15 @@
 """Command line entry point.
 
-The voice loop is not built yet. ``--text`` runs the harness side with typed input,
-so any ACP agent can be tried today:
-
-    voice-addon --agent "gemini --acp" --text
+voice-addon --agent "gemini --acp"          talk (needs GEMINI_API_KEY)
+voice-addon --agent "gemini --acp" --text   type instead of talking
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import os
 import re
 import shlex
 import sys
@@ -28,18 +28,86 @@ def main(argv: list[str] | None = None) -> int:
         description="Talk to any ACP agent with your voice.",
     )
     parser.add_argument("--agent", help='command that starts the ACP agent, e.g. "gemini --acp"')
-    parser.add_argument(
-        "--text", action="store_true", help="type instead of talking (the voice loop comes later)"
-    )
+    parser.add_argument("--text", action="store_true", help="type instead of talking")
+    parser.add_argument("--model", default=None, help="voice model (default: gemini-live-1)")
+    parser.add_argument("--voice", default=None, help="voice name of the voice model")
+    parser.add_argument("--language", default=None, help="language code, e.g. en-US")
+    parser.add_argument("--input-device", default=None, help="microphone (name or number)")
+    parser.add_argument("--output-device", default=None, help="speaker (name or number)")
+    parser.add_argument("--list-devices", action="store_true", help="list audio devices")
     parser.add_argument("--version", action="version", version=f"voice-addon {__version__}")
     args = parser.parse_args(argv)
+    if args.list_devices:
+        import sounddevice
+
+        print(sounddevice.query_devices())
+        return 0
     if not args.agent:
         parser.print_help()
         return 0
-    if not args.text:
-        print("The voice loop is not built yet. Use --text for now.", file=sys.stderr)
+    command = shlex.split(args.agent)
+    if args.text:
+        return asyncio.run(_text_loop(command))
+    if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        print("Set GEMINI_API_KEY to talk, or use --text to type.", file=sys.stderr)
         return 1
-    return asyncio.run(_text_loop(shlex.split(args.agent)))
+    with contextlib.suppress(KeyboardInterrupt):
+        return asyncio.run(_voice_loop(command, args))
+    return 0
+
+
+def _device(value: str | None):
+    return int(value) if value and value.isdigit() else value
+
+
+async def _voice_loop(command: list[str], args: argparse.Namespace) -> int:
+    from voice_addon.audio_io import Microphone, Speaker, hum
+    from voice_addon.conversation import Conversation
+    from voice_addon.gemini import DEFAULT_MODEL, GeminiLive
+
+    engine = GeminiLive(model=args.model or DEFAULT_MODEL, voice=args.voice, language=args.language)
+    harness = AcpHarness(command)
+    speaker = Speaker(engine.output_rate, device=_device(args.output_device))
+    talk = Conversation(
+        engine,
+        harness,
+        speaker,
+        log=lambda line: print(safe(line)),
+        backchannel_sound=hum(engine.output_rate),
+    )
+    frames: asyncio.Queue[bytes] = asyncio.Queue()
+    mic = Microphone(engine.input_rate, frames.put_nowait, device=_device(args.input_device))
+
+    async def ticker() -> None:
+        while True:
+            await talk.tick()
+            await asyncio.sleep(0.05)
+
+    ticking = None
+    try:
+        await harness.start()
+        await talk.start()
+        speaker.start()
+        mic.start()
+        ticking = asyncio.create_task(ticker())
+        print("Listening. Use headphones for now. Press Ctrl+C to stop.")
+        while talk.closed is None:
+            try:
+                pcm = await asyncio.wait_for(frames.get(), timeout=1.0)
+            except TimeoutError:
+                continue
+            await talk.mic_frame(pcm)
+        return 1
+    except (OSError, RuntimeError) as exc:
+        print(f"Could not start: {safe(exc)}", file=sys.stderr)
+        return 1
+    finally:
+        mic.stop()
+        speaker.stop()
+        if ticking is not None:
+            ticking.cancel()
+        await engine.close()
+        await harness.close()
 
 
 # A line sent this soon after a question was typed before it could be read.

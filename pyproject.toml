@@ -13,6 +13,15 @@ dependencies = [
 [project.scripts]
 voice-addon = "voice_addon.cli:main"
 
+[project.optional-dependencies]
+gemini = [
+    "google-genai>=1.50",
+]
+audio = [
+    "numpy>=1.26",
+    "sounddevice>=0.5",
+]
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
 

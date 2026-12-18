@@ -1,0 +1,468 @@
+"""The voice loop: microphone, turn-taking, interruptions, tasks and what to say next.
+
+``Conversation`` holds no provider code. It drives a ``VoiceEngine`` and a harness
+(``AcpHarness`` or anything with the same methods) and plays audio on a speaker.
+Call ``mic_frame()`` for every microphone frame and ``tick()`` every few tens of ms.
+
+How it behaves (see the design in CLAUDE.md):
+
+- Turn-taking decides when the user is done and tells the engine.
+- While the assistant speaks, the user's voice pauses playback after
+  ``pause_after_ms``. Speech that goes on to ``interrupt_after_ms`` is a real
+  interruption: the reply is dropped and the user's turn starts. Shorter sounds
+  ("yeah", "mm-hm", a cough) are a false alarm: playback resumes where it stopped.
+- Work goes to the harness through tools. Results and questions wait in a queue
+  and are spoken when the line is quiet, questions first.
+- A permission answer is taken from what the user actually said after the question
+  was asked, never from words the voice model writes.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from voice_addon.turn_taking import TurnConfig, TurnTaker
+from voice_addon.vad import Vad
+from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, VoiceEngine, When
+
+INSTRUCTIONS = """\
+You are the voice of an agent harness. You talk with the user. Real work is done by \
+the harness, which you reach with tools.
+- Keep spoken replies short: one or two sentences, no lists, no markdown.
+- Answer small talk and quick questions yourself. Hand anything that needs real work \
+(code, files, the computer, looking things up) to the harness with start_task, then \
+say only a short acknowledgement such as "Sure, on it." Never guess a result.
+- Lines in square brackets come from the system, not from the user: task results and \
+questions from the harness. Tell the user about them briefly, in your own words.
+- When a task asks the user something, ask the user, wait for their answer, then call \
+answer_question. Never answer for the user.
+- When the user changes or calls off a task, use change_task or cancel_task. If it is \
+unclear which task they mean, or whether they mean a task at all, ask them.
+- If the user interrupts you, stop and listen. Do not repeat what you already said \
+unless they ask.
+"""
+
+_TASK = {"task": {"type": "integer", "description": "The task number."}}
+
+TOOLS = [
+    ToolSpec(
+        "start_task",
+        "Hand a piece of work to the agent harness. Use it for anything that needs real "
+        "work. Returns the task number.",
+        {
+            "type": "object",
+            "properties": {
+                "request": {
+                    "type": "string",
+                    "description": "What to do, complete enough to act on, in the user's words.",
+                }
+            },
+            "required": ["request"],
+        },
+    ),
+    ToolSpec(
+        "change_task",
+        "Add to or correct a running task.",
+        {
+            "type": "object",
+            "properties": {**_TASK, "change": {"type": "string"}},
+            "required": ["task", "change"],
+        },
+    ),
+    ToolSpec(
+        "cancel_task",
+        "Call off a task.",
+        {"type": "object", "properties": _TASK, "required": ["task"]},
+    ),
+    ToolSpec(
+        "answer_question",
+        "Pass the user's reply to the task that asked them something. Call it right after "
+        "the user answered. Their own words are sent, not yours.",
+        {"type": "object", "properties": _TASK, "required": ["task"]},
+    ),
+    ToolSpec("list_tasks", "List the tasks and their status."),
+    ToolSpec(
+        "task_details",
+        "The full result of a task, for when the user wants more.",
+        {"type": "object", "properties": _TASK, "required": ["task"]},
+    ),
+]
+
+
+class Speaker(Protocol):
+    played: int
+
+    def play(self, pcm: bytes) -> None: ...
+    def pause(self) -> None: ...
+    def resume(self) -> None: ...
+    def clear(self) -> None: ...
+    @property
+    def busy(self) -> bool: ...
+    @property
+    def queued(self) -> int: ...
+
+
+@dataclass
+class ConversationConfig:
+    turn: TurnConfig = field(default_factory=lambda: TurnConfig(no_words_end_ms=1200))
+    preroll_ms: float = 300  # audio kept from before speech was detected
+    barge_in_boost: float = 2.0  # how much louder the user must be while it speaks
+    pause_after_ms: float = 200  # user speech this long while it speaks: pause playback
+    interrupt_after_ms: float = 600  # this long: a real interruption
+    idle_gap_ms: float = 400  # quiet this long before it speaks up with a note
+    reply_timeout_ms: float = 10000  # give up waiting for a reply to a note
+    keepalive_ms: float = 30000  # send a little silence so the engine does not hang up
+    result_chars: int = 1200  # how much of a result goes into a note
+
+
+@dataclass
+class Note:
+    kind: str  # question, result, failed
+    task: int
+    text: str
+    question_id: str | None = None
+
+
+class Conversation:
+    def __init__(
+        self,
+        engine: VoiceEngine,
+        harness: Any,
+        speaker: Speaker,
+        config: ConversationConfig | None = None,
+        clock: Callable[[], float] | None = None,
+        log: Callable[[str], None] = lambda line: None,
+        backchannel_sound: bytes = b"",
+    ) -> None:
+        self.engine = engine
+        self.harness = harness
+        self.speaker = speaker
+        self.config = config or ConversationConfig()
+        self.clock = clock or (lambda: time.monotonic() * 1000)
+        self.log = log
+        self.backchannel_sound = backchannel_sound
+
+        self.vad = Vad()
+        self._turn_events: list[dict] = []
+        self.turn = TurnTaker(self.config.turn, on_event=self._turn_events.append)
+
+        self.in_turn = False
+        self.replying = False  # the engine is producing a reply
+        self.pending: list[Note] = []  # waiting to be said
+        self.memory: list[dict] = []  # the conversation, cut to what was heard
+        self.closed: str | None = None
+
+        self._preroll: deque[bytes] = deque()
+        self._barge: list[bytes] | None = None
+        self._barge_start = 0.0
+        self._barge_speech = 0.0
+        self._paused = False
+        self._user_text = ""
+        self._last_turn_end = -1.0
+        self._last_voice = -1e9
+        self._last_sent = 0.0
+        self._last_engine = 0.0
+        self._reply: dict | None = None  # memory entry of the latest reply
+        self._reply_bytes = 0
+        self._reply_offset = 0  # speaker bytes that came before this reply
+        self._last_user_text = ""
+        self._numbers: dict[str, int] = {}
+        self._ids: dict[int, str] = {}
+        self._asked_at: dict[str, float] = {}  # question id -> when it was put to the user
+
+    # ---------- lifecycle ----------
+
+    async def start(self) -> None:
+        self.harness.on_event = self.on_harness_event
+        await self.engine.connect(INSTRUCTIONS, TOOLS, self.on_engine_event)
+        self._last_sent = self._last_engine = self.clock()
+
+    @property
+    def speaking(self) -> bool:
+        """Is the assistant talking (or about to)?"""
+        return self.replying or self.speaker.busy
+
+    # ---------- microphone ----------
+
+    async def mic_frame(self, pcm: bytes) -> None:
+        now = self.clock()
+        cfg = self.config
+        frame_ms = len(pcm) / 2 / self.engine.input_rate * 1000
+        boost = cfg.barge_in_boost if self.speaking and not self.in_turn else 1.0
+        voice = self.vad.process(pcm, now, boost)
+        if voice:
+            self._last_voice = now
+
+        self._preroll.append(pcm)
+        while len(self._preroll) * frame_ms > cfg.preroll_ms:
+            self._preroll.popleft()
+
+        if self.in_turn:
+            await self._send(pcm, now)
+            if voice:
+                self.turn.speech(now)
+            else:
+                self.turn.silence(now)
+        elif self._barge is not None:
+            self._barge.append(pcm)
+            if voice:
+                if self.vad.loud:  # count real sound, not the VAD's hangover
+                    self._barge_speech += frame_ms
+                if not self._paused and self._barge_speech >= cfg.pause_after_ms:
+                    self.speaker.pause()
+                    self._paused = True
+                if self._barge_speech >= cfg.interrupt_after_ms:
+                    await self._interrupt(now)
+            else:
+                # A short sound: a backchannel, a cough or a false alarm.
+                if self._paused:
+                    self.speaker.resume()
+                    self.log("(false alarm: going on)")
+                self._barge = None
+                self._paused = False
+        elif voice:
+            if self.speaking:
+                self._barge = list(self._preroll)
+                self._barge_start = now
+                self._barge_speech = frame_ms
+            else:
+                await self._start_turn(now, list(self._preroll))
+        elif now - self._last_sent >= cfg.keepalive_ms:
+            await self._send(bytes(len(pcm)), now)
+
+        await self._handle_turn_events()
+
+    async def tick(self) -> None:
+        now = self.clock()
+        self.turn.tick(now)
+        await self._handle_turn_events()
+        if self.replying and now - self._last_engine > self.config.reply_timeout_ms:
+            self.replying = False
+        await self._speak_up(now)
+
+    # ---------- turns ----------
+
+    async def _send(self, pcm: bytes, now: float) -> None:
+        await self.engine.send_audio(pcm)
+        self._last_sent = now
+
+    async def _start_turn(self, now: float, frames: list[bytes]) -> None:
+        self.in_turn = True
+        self._user_text = ""
+        await self.engine.start_user_turn()
+        for frame in frames:
+            await self._send(frame, now)
+        self.turn.speech(now)
+
+    async def _interrupt(self, now: float) -> None:
+        self.log("(interrupted)")
+        self._cut_reply()
+        self.speaker.clear()
+        self.replying = False
+        frames, self._barge, self._paused = self._barge or [], None, False
+        await self._start_turn(self._barge_start, frames)
+
+    def _cut_reply(self) -> None:
+        """Keep only the part of the reply the user heard."""
+        reply = self._reply
+        if not reply or reply.get("cut"):
+            return
+        total = self._reply_bytes or 1
+        heard = max(0.0, min(1.0, (self.speaker.played - self._reply_offset) / total))
+        text = reply["text"]
+        reply["text"] = text[: int(len(text) * heard)].rstrip() + "…"
+        reply["cut"] = True
+
+    async def _handle_turn_events(self) -> None:
+        while self._turn_events:
+            event = self._turn_events.pop(0)
+            kind = event["type"]
+            if kind == "backchannel" and self.backchannel_sound:
+                self.speaker.play(self.backchannel_sound)
+            elif kind == "end_of_turn":
+                self.in_turn = False
+                self._last_turn_end = event["at"]
+                await self.engine.end_user_turn()
+                self.replying = True
+                self._last_engine = event["at"]
+                self._last_user_text = self._user_text.strip()
+                self.memory.append({"role": "user", "text": self._last_user_text})
+                self.log(f"you: {self._user_text.strip() or '…'}  [{event['reason']}]")
+
+    # ---------- engine ----------
+
+    async def on_engine_event(self, event: EngineEvent) -> None:
+        self._last_engine = self.clock()
+        kind = event["type"]
+        if kind == "user_transcript":
+            self._user_text += event["text"]
+            if self.in_turn:
+                self.turn.transcript(self._user_text)
+            else:  # a late piece of the turn that just ended
+                self._last_user_text = self._user_text.strip()
+                user = next((m for m in reversed(self.memory) if m["role"] == "user"), None)
+                if user is not None:
+                    user["text"] = self._last_user_text
+        elif kind == "audio":
+            if self.in_turn:
+                return  # left over from a reply the user cut off
+            if self._reply is None or self._reply.get("done"):
+                self._new_reply()
+            self.replying = True
+            self._reply_bytes += len(event["pcm"])
+            self.speaker.play(event["pcm"])
+        elif kind == "reply_transcript":
+            if not self.in_turn:
+                if self._reply is None or self._reply.get("done"):
+                    self._new_reply()
+                self._reply["text"] += event["text"]
+        elif kind == "interrupted":
+            self._cut_reply()
+            self.speaker.clear()
+            self.replying = False
+        elif kind == "reply_done":
+            self.replying = False
+            if self._reply is not None and not self._reply.get("done"):
+                self._reply["done"] = True
+                self.log(f"assistant: {self._reply['text'].strip()}")
+        elif kind == "tool_call":
+            await self._run_tool(event["call"])
+        elif kind == "closed":
+            self.closed = event.get("reason") or "closed"
+            self.log(f"(voice engine closed: {self.closed})")
+
+    def _new_reply(self) -> None:
+        self._reply = {"role": "assistant", "text": ""}
+        self._reply_bytes = 0
+        self._reply_offset = self.speaker.played + self.speaker.queued
+        self.memory.append(self._reply)
+
+    # ---------- tasks ----------
+
+    def _number(self, task_id: str) -> int:
+        if task_id not in self._numbers:
+            n = len(self._numbers) + 1
+            self._numbers[task_id] = n
+            self._ids[n] = task_id
+        return self._numbers[task_id]
+
+    def _task_by_number(self, n: Any) -> Any:
+        task_id = self._ids.get(int(n)) if str(n).lstrip("-").isdigit() else None
+        if task_id is None:
+            raise LookupError(f"There is no task {n}.")
+        return next(t for t in self.harness.tasks() if t.id == task_id)
+
+    async def _run_tool(self, call: ToolCall) -> None:
+        when: When = "silent"
+        try:
+            result = await self._tool(call)
+            if call.name in ("list_tasks", "task_details") or result.get("say"):
+                when = "when_idle"
+        except LookupError as exc:
+            result, when = {"error": str(exc)}, "when_idle"
+        except Exception as exc:  # noqa: BLE001 - tell the model, keep the call going
+            result, when = {"error": f"{type(exc).__name__}: {exc}"}, "when_idle"
+        self.log(f"(tool {call.name} {call.args} -> {result})")
+        await self.engine.deliver_result(call, result, when)
+
+    async def _tool(self, call: ToolCall) -> dict[str, Any]:
+        args = call.args or {}
+        if call.name == "start_task":
+            request = str(args.get("request", "")).strip()
+            if not request:
+                raise LookupError("The request is empty.")
+            task_id = await self.harness.submit(request)
+            return {"task": self._number(task_id), "status": "started"}
+        if call.name == "change_task":
+            task = self._task_by_number(args.get("task"))
+            await self.harness.steer(task.id, str(args.get("change", "")))
+            return {"task": self._number(task.id), "status": "changed"}
+        if call.name == "cancel_task":
+            task = self._task_by_number(args.get("task"))
+            await self.harness.cancel(task.id)
+            self.pending = [n for n in self.pending if n.task != self._number(task.id)]
+            return {"task": self._number(task.id), "status": "called off"}
+        if call.name == "answer_question":
+            return await self._answer(self._task_by_number(args.get("task")))
+        if call.name == "list_tasks":
+            return {
+                "tasks": [
+                    {"task": self._number(t.id), "name": t.name, "status": t.status}
+                    for t in self.harness.tasks()
+                ]
+            }
+        if call.name == "task_details":
+            task = self._task_by_number(args.get("task"))
+            return {"task": self._number(task.id), "status": task.status, "result": task.text}
+        raise LookupError(f"There is no tool {call.name}.")
+
+    async def _answer(self, task: Any) -> dict[str, Any]:
+        questions = self.harness.questions(task.id)
+        if not questions:
+            raise LookupError(f"Task {self._number(task.id)} has no open question.")
+        question = questions[0]
+        asked = self._asked_at.get(question.id)
+        if asked is None:
+            raise LookupError("That question has not been put to the user yet.")
+        if self._last_turn_end < asked or not self._last_user_text:
+            raise LookupError("The user has not answered since the question. Ask them.")
+        if not await self.harness.answer(question.id, self._last_user_text):
+            options = " / ".join(o.name for o in question.options)
+            return {"status": "not understood", "say": f"Ask again. The options are: {options}."}
+        return {"task": self._number(task.id), "status": "answered"}
+
+    async def on_harness_event(self, event: dict) -> None:
+        n = self._number(event["task"])
+        task = next((t for t in self.harness.tasks() if t.id == event["task"]), None)
+        name = task.name if task else f"task {n}"
+        kind = event["type"]
+        if kind == "question":
+            options = " / ".join(event["options"])
+            note = Note(
+                "question",
+                n,
+                f"[Task {n} ({name}) asks the user: {event['text']} Options: {options}. "
+                f"Ask the user now. When they answer, call answer_question with task {n}.]",
+                question_id=event["question"],
+            )
+            # questions go before results
+            at = next((i for i, x in enumerate(self.pending) if x.kind != "question"), None)
+            self.pending.insert(len(self.pending) if at is None else at, note)
+        elif kind == "result":
+            text = event["text"] or "(no text)"
+            short = text[: self.config.result_chars]
+            more = (
+                " The full result is longer: task_details has it." if len(text) > len(short) else ""
+            )
+            self.pending.append(
+                Note(
+                    "result",
+                    n,
+                    f"[Task {n} ({name}) is done. Result: {short}{more} "
+                    "Tell the user the outcome briefly.]",
+                )
+            )
+        elif kind == "failed":
+            self.pending.append(
+                Note("failed", n, f"[Task {n} ({name}) failed: {event['error']}. Tell the user.]")
+            )
+
+    async def _speak_up(self, now: float) -> None:
+        """Say the next waiting note when the line is quiet."""
+        if not self.pending or self.in_turn or self._barge is not None or self.speaking:
+            return
+        if now - self._last_voice < self.config.idle_gap_ms:
+            return
+        note = self.pending.pop(0)
+        if note.question_id:
+            open_ids = {q.id for q in self.harness.questions()}
+            if note.question_id not in open_ids:
+                return  # answered or called off meanwhile
+            self._asked_at[note.question_id] = now
+        self.replying = True
+        self._last_engine = now
+        await self.engine.say(note.text)

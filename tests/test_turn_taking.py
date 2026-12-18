@@ -111,3 +111,22 @@ def test_thresholds_are_configurable():
         config=TurnConfig(quick_end_ms=800),
     )
     assert types(events) == ["speech_start", "pause_start"]
+
+
+def test_no_words_ends_turn_only_when_enabled():
+    events = []
+    tt = TurnTaker(TurnConfig(no_words_end_ms=1200), on_event=events.append)
+    tt.speech(0)
+    tt.silence(800)
+    tt.tick(1900)
+    assert [e["type"] for e in events] == ["speech_start", "pause_start"]
+    tt.tick(2000)
+    assert events[-1]["type"] == "end_of_turn"
+    assert events[-1]["reason"] == "no_words"
+    # words that are not finished keep the normal rules
+    events.clear()
+    tt.speech(3000)
+    tt.transcript("I want to")
+    tt.silence(3500)
+    tt.tick(4800)
+    assert [e["type"] for e in events] == ["speech_start", "pause_start"]

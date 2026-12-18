@@ -15,6 +15,8 @@ The rule:
 - the words do not sound finished and the pause is at least ``backchannel_ms``:
   say "mm-hm" once and keep listening
 - any pause of at least ``max_pause_ms``: end of turn anyway
+- optional: no words at all and a pause of at least ``no_words_end_ms``: end of turn,
+  for when the transcript has not arrived (yet)
 """
 
 from __future__ import annotations
@@ -77,6 +79,7 @@ class TurnConfig:
     quick_end_ms: float = 500
     backchannel_ms: float = 1500
     max_pause_ms: float = 3000
+    no_words_end_ms: float | None = None
 
 
 @dataclass
@@ -121,6 +124,12 @@ class TurnTaker:
             self._end_turn(now, "sounds_finished")
         elif pause >= cfg.max_pause_ms:
             self._end_turn(now, "long_pause")
+        elif (
+            cfg.no_words_end_ms is not None
+            and not self.text.strip()
+            and pause >= cfg.no_words_end_ms
+        ):
+            self._end_turn(now, "no_words")
         elif not finished and not self._backchannel_sent and pause >= cfg.backchannel_ms:
             self._backchannel_sent = True
             self.on_event(

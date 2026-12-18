@@ -8,12 +8,16 @@ hands real work to your agent. It talks to agents over the
 [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent works
 without extra code.
 
-**Status:** early. The turn-taking logic and the ACP client exist. The voice loop
-does not yet, so for now you type instead of talking:
+**Status:** early. You can talk to any ACP agent through Gemini Live:
 
 ```sh
-voice-addon --agent "gemini --acp" --text
+pip install "voice-addon[gemini,audio]"
+export GEMINI_API_KEY=...
+voice-addon --agent "gemini --acp"
 ```
+
+Use headphones for now: there is no echo cancellation yet. To type instead of
+talking, add `--text`.
 
 ## Development
 

@@ -55,6 +55,9 @@ message as if a stranger will read it.
   Tried against a real agent: Codex through
   `npx -y @agentclientprotocol/codex-acp` (2.16.1). Claude Code's adapter is
   `@agentclientprotocol/claude-agent-acp`.
+- `src/voice_addon/conversation.py` is the voice loop, tested with a fake engine,
+  speaker and clock in `tests/test_conversation.py`. `uv sync --all-extras` installs
+  the Gemini and audio extras.
 
 ## Design (settled 2026-12-18)
 
@@ -111,22 +114,35 @@ The harness gets only what each task needs, never the whole call. Full results a
 kept on the board, spoken briefly, and "tell me more" reads the rest. Nothing is kept
 after the call ends, because the harness has its own memory.
 
-### Connectors (drafted, not built)
+### Connectors (built 2026-12-18)
 
-- **Voice engine:** `connect`, `send_audio`, `start_user_turn`, `end_user_turn`,
-  `cancel_reply`, `say(text)`, `deliver_result(id, result, when)`, `close`
-- **Events from the voice engine:** user transcript, audio out, spoken transcript,
-  delegate request, reply done
-- **Harness:** `submit`, `steer`, `cancel`, `answer`, `tasks`
-- **Events from the harness:** progress, question, result, failed
-- **First voice engine: Gemini Live.**
-  - Turn its own activity detection off, and drive `activityStart`/`activityEnd`
-    from our turn-taking.
-  - Turn on input and output transcription.
-  - Declare one non-blocking tool, `delegate_to_harness`, and return results with
-    `WHEN_IDLE`, `INTERRUPT` or `SILENT`.
-  - Check the chosen model supports async tools. Google's docs say Gemini 3.1 Flash
-    Live does not.
+- **Voice engine** (`voice.py`, `VoiceEngine`): `connect`, `send_audio`,
+  `start_user_turn` (also cuts off a reply), `end_user_turn`, `say(text)`,
+  `deliver_result(call, result, when)`, `close`. Events: `audio`, `user_transcript`,
+  `reply_transcript`, `tool_call`, `interrupted`, `reply_done`, `closed`.
+- **Harness** (`harness.py`, `AcpHarness`): `submit`, `steer`, `cancel`,
+  `answer(question_id, reply)`, `questions`, `tasks`. Events: progress, question,
+  result, failed.
+- **The loop** (`conversation.py`, `Conversation`) joins them, provider-free. The voice
+  model gets six tools: `start_task`, `change_task`, `cancel_task`, `answer_question`,
+  `list_tasks`, `task_details`. Results and questions wait in a queue and are said
+  when the line is quiet, questions first.
+- **Permission answers come from the user's own words**, the transcript of the first
+  turn after the question was put to them, never from text the voice model writes.
+- **Interruptions, first version:** speech of 200 ms while it talks pauses playback,
+  600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter
+  resumes. The user must be twice as loud as usual while it talks, because there is no
+  echo cancellation yet: use headphones.
+- The "mm-hm" is a short hum made in code, a placeholder until there is a real voice.
+- **First voice engine: Gemini Live** (`gemini.py`, extra `[gemini]`). Default model
+  `gemini-live-1` (GA, async tools). Its own activity detection is off, our
+  turn-taking sends `activity_start`/`activity_end`. Input and output transcription
+  on. Tools are `NON_BLOCKING`; results go back with `SILENT` or `WHEN_IDLE`. Notes
+  go in with `send_client_content`. Docs checked 2026-12-18; the
+  docs now live under aistudio.google.com/docs/live-api.
+- Audio (`audio_io.py`, extra `[audio]`): sounddevice, 16 kHz in, 24 kHz out, 20 ms
+  frames. VAD (`vad.py`): energy with an adaptive floor, no dependencies.
+- Not yet tried with a real API key and microphone.
 - Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
 
 ### Harness connector on ACP (checked against the spec, 2026-12-18)
