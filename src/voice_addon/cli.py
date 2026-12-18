@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import shlex
 import sys
 
@@ -40,24 +41,40 @@ def main(argv: list[str] | None = None) -> int:
     return asyncio.run(_text_loop(shlex.split(args.agent)))
 
 
+# A line sent this soon after a question was typed before it could be read.
+TOO_FAST_S = 1.0
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def safe(text: object) -> str:
+    """Agent text with control characters and escape sequences removed."""
+    return _CONTROL.sub("", str(text))
+
+
 async def _text_loop(command: list[str]) -> int:
-    open_question: list[str] = []  # task id waiting for an answer
+    open_question: list[str] = []  # task ids waiting for an answer, oldest first
+    asked = 0  # how many questions have arrived
+    asked_at = 0.0  # when the last one arrived
     numbers: dict[str, int] = {}
 
     def number(task_id: str) -> int:
         return numbers.setdefault(task_id, len(numbers) + 1)
 
     def on_event(event: dict) -> None:
+        nonlocal asked, asked_at
         n = number(event["task"])
         kind = event["type"]
         if kind == "result":
-            print(f"\n[{n}] done: {event['text'] or '(no text)'}")
+            print(f"\n[{n}] done: {safe(event['text']) or '(no text)'}")
         elif kind == "question":
+            asked += 1
+            asked_at = asyncio.get_running_loop().time()
             open_question.append(event["task"])
-            options = " / ".join(event["options"])
-            print(f"\n[{n}] asks: {event['text']}  ({options})")
+            options = " / ".join(safe(o) for o in event["options"])
+            print(f"\n[{n}] asks: {safe(event['text'])}  ({options})\n[{n}] your answer: ", end="")
         elif kind == "failed":
-            print(f"\n[{n}] failed: {event['error']}")
+            print(f"\n[{n}] failed: {safe(event['error'])}")
         # progress stays quiet, as in the design
 
     harness = AcpHarness(command, on_event=on_event)
@@ -68,31 +85,53 @@ async def _text_loop(command: list[str]) -> int:
         return 1
     print(HELP)
 
-    by_number = lambda n: next(t for t, i in numbers.items() if i == int(n))
+    def by_number(n: str) -> str:
+        return next(t for t, i in numbers.items() if i == int(n))
+
+    def drop_answered() -> None:
+        status = {t.id: t.status for t in harness.tasks()}
+        open_question[:] = [t for t in open_question if status.get(t) == "needs_you"]
+
     loop = asyncio.get_running_loop()
     try:
         while True:
+            asked_before = asked
             raw = await loop.run_in_executor(None, sys.stdin.readline)
             line = raw.strip()
             if raw == "" or line == "/quit":  # end of input or quit
                 break
             if not line:
                 continue
+            drop_answered()
             try:
-                if open_question:
+                if line == "/tasks":
+                    for task in harness.tasks():
+                        print(f"[{number(task.id)}] {task.status:10} {safe(task.name)}")
+                elif line.startswith("/cancel "):
+                    await harness.cancel(by_number(line.split()[1]))
+                    drop_answered()
+                elif line.startswith("/steer "):
+                    _, n, words = line.split(" ", 2)
+                    await harness.steer(by_number(n), words)
+                elif line.startswith("/"):
+                    print("Unknown command.")
+                elif (
+                    open_question and asked != asked_before and loop.time() - asked_at < TOO_FAST_S
+                ):
+                    # Sent right as the question appeared: typed before it, not an answer.
+                    print(
+                        f"[{number(open_question[0])}] That came before the question. Answer again: ",
+                        end="",
+                    )
+                elif open_question:
                     task_id = open_question[0]
                     if await harness.answer(task_id, line):
                         open_question.pop(0)
                     else:
-                        print("Did not catch that. Say one of the options.")
-                elif line == "/tasks":
-                    for task in harness.tasks():
-                        print(f"[{number(task.id)}] {task.status:10} {task.name}")
-                elif line.startswith("/cancel "):
-                    await harness.cancel(by_number(line.split()[1]))
-                elif line.startswith("/steer "):
-                    _, n, words = line.split(" ", 2)
-                    await harness.steer(by_number(n), words)
+                        print(
+                            f"[{number(task_id)}] Did not catch that. Say one of the options: ",
+                            end="",
+                        )
                 else:
                     task_id = await harness.submit(line)
                     print(f"[{number(task_id)}] on it")

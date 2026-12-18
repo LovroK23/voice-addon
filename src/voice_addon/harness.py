@@ -59,29 +59,48 @@ class Task:
     _options: list[PermissionOption] = field(default_factory=list, repr=False)
 
 
-_YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|allow|go ahead|do it|fine)\b", re.IGNORECASE)
-_NO = re.compile(r"\b(no|nope|don't|do not|deny|reject|stop|cancel)\b", re.IGNORECASE)
+# Whole replies that clearly mean yes. Anything longer or vaguer is not a yes.
+_YES_REPLIES = frozenset(
+    {
+        "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "allow", "allow it",
+        "go ahead", "do it", "yes please", "yes go ahead", "yeah go ahead", "sure go ahead",
+        "ok go ahead", "okay go ahead", "yes do it", "yeah do it",
+    }
+)  # fmt: skip
+_NO = re.compile(
+    r"\b(no|nope|not|never|don't|dont|do not|deny|reject|stop|cancel|wait|hold on"
+    r"|unsure|not sure|maybe|later)\b|n't\b",
+    re.IGNORECASE,
+)
+
+
+def _clean(text: str) -> str:
+    text = text.lower().replace("’", "'")
+    text = re.sub(r"[^\w' ]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _first(options: Sequence[PermissionOption], kind: str) -> str | None:
+    return next((o.option_id for o in options if o.kind == kind), None)
 
 
 def pick_option(reply: str, options: Sequence[PermissionOption]) -> str | None:
-    """Match a spoken reply to one of the agent's permission options."""
-    text = reply.strip().lower()
-    negative = bool(_NO.search(text))
+    """Match a spoken reply to one of the agent's permission options.
+
+    Fails closed: a grant needs a clear yes or the exact name of an allow option.
+    Any sign of no, doubt or delay rejects, and a reply that fits nothing returns
+    None so the user is asked again. A plain yes never picks "always allow".
+    """
+    text = _clean(reply)
+    if not text:
+        return None
+    if _NO.search(text):
+        return _first(options, "reject_once") or _first(options, "reject_always")
     for option in options:
-        # "don't allow" names the Allow option but means the opposite.
-        if negative and option.kind.startswith("allow"):
-            continue
-        if option.name.lower() in text or option.option_id.lower() == text:
+        if text in (_clean(option.name), option.option_id.lower()):
             return option.option_id
-    # "no" first, so "no, don't do it" is not read as a yes.
-    wanted = ("reject_once", "reject_always") if negative else None
-    if wanted is None and _YES.search(text):
-        wanted = ("allow_once", "allow_always")
-    if wanted:
-        for kind in wanted:
-            for option in options:
-                if option.kind == kind:
-                    return option.option_id
+    if text in _YES_REPLIES:
+        return _first(options, "allow_once")
     return None
 
 

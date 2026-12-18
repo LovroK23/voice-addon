@@ -141,7 +141,36 @@ def test_pick_option():
         PermissionOption(option_id="r1", name="Reject", kind="reject_once"),
     ]
     assert pick_option("sure", options) == "a1"
+    assert pick_option("Yeah, go ahead.", options) == "a1"
     assert pick_option("always allow", options) == "a2"
     assert pick_option("no, don't do it", options) == "r1"
     assert pick_option("don't allow it", options) == "r1"
     assert pick_option("what?", options) is None
+
+
+def test_pick_option_fails_closed():
+    options = [
+        PermissionOption(option_id="a1", name="Allow once", kind="allow_once"),
+        PermissionOption(option_id="a2", name="Always allow", kind="allow_always"),
+        PermissionOption(option_id="r1", name="Reject", kind="reject_once"),
+    ]
+    # doubt, delay or negation never grants
+    for reply in [
+        "it's not okay",
+        "never allow that",
+        "yes, but wait",
+        "hold on",
+        "I'm not sure",
+        "maybe",
+        "okay no",
+        "I can't allow it",
+    ]:
+        assert pick_option(reply, options) == "r1", reply
+    # vague or partial replies are asked again, not granted
+    for reply in ["", "hmm", "okay so what does it delete", "yes and also check the logs"]:
+        assert pick_option(reply, options) is None, reply
+    # a plain yes never picks "always allow"
+    assert pick_option("yes", options) == "a1"
+    # without a reject option a no just asks again
+    only_allow = [options[0]]
+    assert pick_option("no", only_allow) is None
