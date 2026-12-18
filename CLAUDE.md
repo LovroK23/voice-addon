@@ -45,6 +45,12 @@ message as if a stranger will read it.
 - `prototype/` is local only and gitignored. It holds the planning page and the browser
   demos. The decisions from it are recorded here.
 
+## Development
+
+- `uv sync` sets up `.venv`, `uv run pytest` runs the tests, `uv run ruff check .` lints.
+- Layout: `src/voice_addon/` (package), `tests/`. `src/voice_addon/turn_taking.py` is the
+  Python port of `prototype/turn-taking.js`.
+
 ## Design (settled 2026-12-18)
 
 **Turn-taking: are you done talking?** When the user goes quiet, two checks run: how
@@ -57,8 +63,7 @@ long the pause is, and whether the words sound finished. Sentences ending in "an
 | not finished  | ≥ 1.5 s               | say "mm-hm" once, keep listening   |
 | any           | ≥ 3.0 s               | end of turn anyway                 |
 
-A reference implementation is in `prototype/turn-taking.js`, with tests. Port it to
-Python first.
+Implemented in `src/voice_addon/turn_taking.py`, with tests.
 
 **How it responds.** A small, fast voice model either answers by itself (a quick
 question or small talk) or hands the work to the harness. When it hands work off, it

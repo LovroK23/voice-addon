@@ -1,0 +1,158 @@
+"""Turn-taking: decides when the user is done talking.
+
+Feed it three kinds of input and call ``tick()`` often:
+
+- ``speech(now)``: the user's voice is heard at time ``now`` (ms)
+- ``silence(since)``: the voice went quiet at time ``since`` (ms)
+- ``transcript(text)``: the words of the current turn so far
+
+It reports through ``on_event`` with one of these event types:
+``speech_start``, ``pause_start``, ``resumed``, ``backchannel``, ``end_of_turn``.
+
+The rule:
+
+- the words sound finished and the pause is at least ``quick_end_ms``: end of turn
+- the words do not sound finished and the pause is at least ``backchannel_ms``:
+  say "mm-hm" once and keep listening
+- any pause of at least ``max_pause_ms``: end of turn anyway
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+State = Literal["idle", "speaking", "pause"]
+Event = dict[str, Any]
+
+# Words a sentence does not end on. A turn whose last word is one of these
+# is a thought in progress.
+OPEN_ENDINGS = frozenset(
+    {
+        # joining words
+        "and", "but", "or", "so", "because", "cause", "if", "when", "while", "then",
+        "than", "that", "which", "who", "where", "although", "though", "unless",
+        "until", "since", "whether",
+        # articles and prepositions
+        "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "from", "by",
+        "about", "into", "like", "as", "over", "under", "between", "through",
+        # pronouns and verbs that need a continuation
+        "i", "my", "your", "our", "their", "his", "her", "its", "we", "you",
+        "is", "are", "was", "were", "be", "am", "can", "could", "should", "would",
+        "will", "want", "need", "think", "mean", "maybe", "just", "also", "really",
+        "let's", "let", "it's", "i'm", "we're", "you're", "don't", "doesn't",
+        # hesitations
+        "um", "uh", "erm", "hmm", "mm", "eh", "ah", "well", "actually", "basically",
+    }
+)  # fmt: skip
+
+_TRAILING_OPEN = re.compile(r"(\.\.\.|…|,|-)\s*$")
+
+
+def _normalise(text: str) -> str:
+    text = (text or "").lower().replace("’", "'")
+    text = re.sub(r"[^\w' ]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def last_word(text: str) -> str:
+    words = _normalise(text).split()
+    return words[-1] if words else ""
+
+
+def sounds_finished(text: str) -> bool:
+    """Does the turn so far sound like a complete thought?"""
+    word = last_word(text)
+    if not word:
+        return False
+    if _TRAILING_OPEN.search((text or "").strip()):
+        return False
+    return word not in OPEN_ENDINGS
+
+
+@dataclass
+class TurnConfig:
+    quick_end_ms: float = 500
+    backchannel_ms: float = 1500
+    max_pause_ms: float = 3000
+
+
+@dataclass
+class TurnTaker:
+    config: TurnConfig = field(default_factory=TurnConfig)
+    on_event: Callable[[Event], None] = lambda event: None
+
+    state: State = field(default="idle", init=False)
+    text: str = field(default="", init=False)
+    _turn_start: float | None = field(default=None, init=False)
+    _silence_since: float | None = field(default=None, init=False)
+    _backchannel_sent: bool = field(default=False, init=False)
+
+    def speech(self, now: float) -> None:
+        if self.state == "speaking":
+            return
+        if self.state == "pause":
+            self.on_event({"type": "resumed", "pause_ms": now - self._silence_since, "at": now})
+        else:
+            self._turn_start = now
+            self.on_event({"type": "speech_start", "at": now})
+        self.state = "speaking"
+        self._silence_since = None
+
+    def silence(self, since: float) -> None:
+        if self.state != "speaking":
+            return
+        self.state = "pause"
+        self._silence_since = since
+        self.on_event({"type": "pause_start", "at": since})
+
+    def transcript(self, text: str) -> None:
+        self.text = text or ""
+
+    def tick(self, now: float) -> None:
+        if self.state != "pause":
+            return
+        pause = now - self._silence_since
+        finished = sounds_finished(self.text)
+        cfg = self.config
+        if finished and pause >= cfg.quick_end_ms:
+            self._end_turn(now, "sounds_finished")
+        elif pause >= cfg.max_pause_ms:
+            self._end_turn(now, "long_pause")
+        elif not finished and not self._backchannel_sent and pause >= cfg.backchannel_ms:
+            self._backchannel_sent = True
+            self.on_event(
+                {"type": "backchannel", "text": self.text.strip(), "pause_ms": pause, "at": now}
+            )
+
+    def snapshot(self, now: float) -> dict[str, Any]:
+        """What a screen needs to draw the current moment."""
+        return {
+            "state": self.state,
+            "text": self.text,
+            "finished": sounds_finished(self.text),
+            "last_word": last_word(self.text),
+            "pause_ms": now - self._silence_since if self.state == "pause" else 0,
+            "backchannel_sent": self._backchannel_sent,
+        }
+
+    def _end_turn(self, now: float, reason: str) -> None:
+        event = {
+            "type": "end_of_turn",
+            "text": self.text.strip(),
+            "reason": reason,
+            "pause_ms": now - self._silence_since,
+            "turn_ms": now - self._turn_start,
+            "at": now,
+        }
+        self._reset()
+        self.on_event(event)
+
+    def _reset(self) -> None:
+        self.state = "idle"
+        self.text = ""
+        self._turn_start = None
+        self._silence_since = None
+        self._backchannel_sent = False
