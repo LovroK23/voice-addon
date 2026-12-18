@@ -28,8 +28,16 @@ message as if a stranger will read it.
 
 ### How we build
 
-- **Python first.** The core is a Python library, and the first app is a local process
-  that uses the microphone. Other languages come later.
+- **A program, not a library.** voice-addon is a standalone program, installed with pip
+  and run next to the harness, for example `voice-addon --agent "gemini --acp"`. It
+  owns the microphone, the speaker and the voice engine. Nobody imports it into their
+  harness code.
+- **Harnesses connect over ACP.** voice-addon is an
+  [Agent Client Protocol](https://agentclientprotocol.com) client. Any ACP agent works
+  without code from us: Gemini CLI natively, Claude Code and Codex through adapters.
+  A harness without ACP adds it once. Our own small protocol is only the fallback if
+  ACP does not fit. Do not write per-harness integrations.
+- **Python first.** Other languages come later.
 - **Keep the core provider-free.** The core never imports a provider SDK or a specific
   harness. Those live in adapters behind the two connector interfaces (see below).
 - **Test all logic.** Write tests for every piece of logic and run them before calling
@@ -110,7 +118,24 @@ after the call ends, because the harness has its own memory.
   - Check the chosen model supports async tools. Google's docs say Gemini 3.1 Flash
     Live does not.
 - Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
-  First harness adapters: Claude Code (Agent SDK), Codex, and custom (HTTP and events).
+
+### Harness connector on ACP (checked against the spec, 2026-12-18)
+
+voice-addon starts the agent as a subprocess and speaks newline-delimited JSON-RPC
+over stdio.
+
+| Ours           | ACP                                                                 |
+|----------------|---------------------------------------------------------------------|
+| start          | `initialize`                                                        |
+| `submit(task)` | `session/new`, then `session/prompt`. One session per task, and one agent process can hold several sessions. |
+| `steer(id)`    | v1: `session/cancel`, then a new `session/prompt`. v2 (preview) allows `session/prompt` mid-turn, but whether the agent steers or queues is up to the agent. |
+| `cancel(id)`   | `session/cancel` (a notification)                                   |
+| progress       | `session/update` notifications. Kept quiet for now.                 |
+| question       | `session/request_permission` (fixed options) or `elicitation/create` (a form, needs the client capability). Asked right away. |
+| result         | the `session/prompt` response with its `stopReason`                 |
+
+Official SDKs exist for Python, TypeScript, Rust, Java and Kotlin. Check the Python
+SDK before building on it.
 
 ### Still open, decide along the way
 
