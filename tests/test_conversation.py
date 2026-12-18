@@ -469,3 +469,34 @@ def test_with_a_real_acp_agent():
             await harness.close()
 
     run(go())
+
+
+def test_one_answer_never_approves_two_questions():
+    async def go():
+        d = await Driver().start()
+        await d.tool("start_task", request="a")
+        await d.tool("start_task", request="b")
+        await d.harness.ask("t1", "q1")
+        await d.harness.ask("t2", "q2")
+        await d.run(QUIET, 600)
+        await d.engine_event(type="reply_done")
+        await d.run(QUIET, 600)
+        # only the first question is out with the user
+        assert len(d.engine.said()) == 1 and "Task 1" in d.engine.said()[0]
+        await d.run(LOUD, 400)
+        await d.engine_event(type="user_transcript", text="yes")
+        await d.run(QUIET, 700)
+        await d.tool("answer_question", task=2)  # not the question that was asked
+        assert "error" in d.engine.results()[-1][1]
+        await d.tool("answer_question", task=1)
+        assert ("answer", "q1", "yes") in d.harness.calls
+        await d.engine_event(type="reply_done")
+        # the second question comes next, and the same "yes" cannot answer it
+        await d.run(QUIET, 600)
+        assert "Task 2" in d.engine.said()[-1]
+        await d.engine_event(type="reply_done")
+        await d.tool("answer_question", task=2)
+        assert "error" in d.engine.results()[-1][1]
+        assert ("answer", "q2", "yes") not in d.harness.calls
+
+    run(go())

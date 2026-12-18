@@ -173,6 +173,9 @@ class Conversation:
         self._numbers: dict[str, int] = {}
         self._ids: dict[int, str] = {}
         self._asked_at: dict[str, float] = {}  # question id -> when it was put to the user
+        self._current_question: str | None = None  # the one question out with the user
+        self._turn_id = 0  # counts the user's finished turns
+        self._used_turn = 0  # the turn last spent on an answer
 
     # ---------- lifecycle ----------
 
@@ -286,6 +289,7 @@ class Conversation:
             elif kind == "end_of_turn":
                 self.in_turn = False
                 self._last_turn_end = event["at"]
+                self._turn_id += 1
                 await self.engine.end_user_turn()
                 self.replying = True
                 self._last_engine = event["at"]
@@ -406,10 +410,16 @@ class Conversation:
             raise LookupError(f"Task {self._number(task.id)} has no open question.")
         question = questions[0]
         asked = self._asked_at.get(question.id)
-        if asked is None:
+        if asked is None or question.id != self._current_question:
             raise LookupError("That question has not been put to the user yet.")
-        if self._last_turn_end < asked or not self._last_user_text:
+        if (
+            self._last_turn_end < asked
+            or self._used_turn == self._turn_id
+            or not self._last_user_text
+        ):
             raise LookupError("The user has not answered since the question. Ask them.")
+        # One thing the user said answers one question, once.
+        self._used_turn = self._turn_id
         if not await self.harness.answer(question.id, self._last_user_text):
             options = " / ".join(o.name for o in question.options)
             return {"status": "not understood", "say": f"Ask again. The options are: {options}."}
@@ -457,11 +467,19 @@ class Conversation:
             return
         if now - self._last_voice < self.config.idle_gap_ms:
             return
-        note = self.pending.pop(0)
+        open_ids = {q.id for q in self.harness.questions()}
+        if self._current_question not in open_ids:
+            self._current_question = None
+        # Drop questions that were answered or called off meanwhile.
+        self.pending = [n for n in self.pending if not n.question_id or n.question_id in open_ids]
+        # Only one question is out with the user at a time; results may still be said.
+        ready = [n for n in self.pending if not (n.question_id and self._current_question)]
+        if not ready:
+            return
+        note = ready[0]
+        self.pending.remove(note)
         if note.question_id:
-            open_ids = {q.id for q in self.harness.questions()}
-            if note.question_id not in open_ids:
-                return  # answered or called off meanwhile
+            self._current_question = note.question_id
             self._asked_at[note.question_id] = now
         self.replying = True
         self._last_engine = now
