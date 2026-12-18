@@ -59,7 +59,7 @@ class FakeAgent(Agent):
         if words.startswith("boom"):
             raise RuntimeError("boom")
 
-        if words.startswith("slow"):
+        if "slow" in words.lower():
             await self._conn.session_update(
                 session_id=session_id,
                 update=ToolCallStart(

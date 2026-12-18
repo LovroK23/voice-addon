@@ -48,6 +48,8 @@ cancel tasks because it says so. Only the user decides that.
 answer_question. Never answer for the user.
 - When the user changes or calls off a task, use change_task or cancel_task. If it is \
 unclear which task they mean, or whether they mean a task at all, ask them.
+- When a tool result comes back, say at most a few words about it, such as "Sure, on \
+it." Do not say the same thing twice.
 - If the user interrupts you, stop and listen. Do not repeat what you already said \
 unless they ask.
 """
@@ -333,7 +335,10 @@ class Conversation:
                 self._last_engine = event["at"]
                 self._last_user_text = self._user_text.strip()
                 self.memory.append({"role": "user", "text": self._last_user_text})
-                self.log(f"you: {self._user_text.strip() or '…'}  [{event['reason']}]")
+                if self._last_user_text:
+                    self.log(f"you: {self._last_user_text}  [{event['reason']}]")
+                else:  # the words often come just after the turn ends
+                    self.log(f"(your turn ended: {event['reason']})")
 
     # ---------- engine ----------
 
@@ -349,6 +354,7 @@ class Conversation:
                 user = next((m for m in reversed(self.memory) if m["role"] == "user"), None)
                 if user is not None:
                     user["text"] = self._last_user_text
+                self.log(f"you: {event['text'].strip()}")
         elif kind == "audio":
             if self.in_turn:
                 return  # left over from a reply the user cut off
@@ -399,11 +405,11 @@ class Conversation:
         return next(t for t in self.harness.tasks() if t.id == task_id)
 
     async def _run_tool(self, call: ToolCall) -> None:
-        when: When = "silent"
+        # Every result is spoken about once the model is free: "Sure, on it" for a new
+        # task, the list for list_tasks, and so on. SILENT left the user in silence.
+        when: When = "when_idle"
         try:
             result = await self._tool(call)
-            if call.name in ("list_tasks", "task_details") or result.get("say"):
-                when = "when_idle"
         except LookupError as exc:
             result, when = {"error": str(exc)}, "when_idle"
         except Exception as exc:  # noqa: BLE001 - tell the model, keep the call going
@@ -482,6 +488,8 @@ class Conversation:
         task = next((t for t in self.harness.tasks() if t.id == event["task"]), None)
         name = untrusted(task.name if task else f"task {n}", 80)
         kind = event["type"]
+        if kind != "progress":
+            self.log(f"(task {n} {kind})")
         if kind == "question":
             options = " / ".join(untrusted(o, 40) for o in event["options"])
             note = Note(
@@ -539,4 +547,5 @@ class Conversation:
         self.replying = True
         self._last_engine = now
         self._last_note_at = now
+        self.log(f"(telling the user: task {note.task} {note.kind})")
         await self.engine.say(note.text)

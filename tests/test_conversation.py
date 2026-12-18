@@ -351,7 +351,7 @@ def test_start_task_goes_to_the_harness_and_the_result_waits_for_quiet():
         await d.user_says()
         await d.tool("start_task", request="summarise the notes")
         assert d.harness.calls == [("submit", "summarise the notes")]
-        assert d.engine.results() == [("start_task", {"task": 1, "status": "started"}, "silent")]
+        assert d.engine.results() == [("start_task", {"task": 1, "status": "started"}, "when_idle")]
         await d.assistant_says("Sure, on it.", ms=600)
         d.harness._tasks[0].status = "done"
         await d.harness.on_event({"type": "result", "task": "t1", "text": "Three notes."})

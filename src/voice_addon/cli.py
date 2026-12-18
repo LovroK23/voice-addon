@@ -29,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--agent", help='command that starts the ACP agent, e.g. "gemini --acp"')
     parser.add_argument("--text", action="store_true", help="type instead of talking")
+    parser.add_argument("--cwd", default=None, help="folder the agent works in (default: here)")
     parser.add_argument("--model", default=None, help="voice model (default: gemini-live-1)")
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
@@ -47,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     command = shlex.split(args.agent)
     if args.text:
-        return asyncio.run(_text_loop(command))
+        return asyncio.run(_text_loop(command, args.cwd))
     # A key set in the shell wins; .env is only the fallback.
     shell = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     dotenv = load_env() if not shell else {}
@@ -103,7 +104,7 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         language=args.language,
         api_key=api_key,
     )
-    harness = AcpHarness(command)
+    harness = AcpHarness(command, cwd=args.cwd)
     speaker = Speaker(engine.output_rate, device=_device(args.output_device))
     talk = Conversation(
         engine,
@@ -127,6 +128,7 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         speaker.start()
         mic.start()
         ticking = asyncio.create_task(ticker())
+        print(f"Agent works in {harness.cwd}")
         print("Listening. Use headphones for now. Press Ctrl+C to stop.")
         while talk.closed is None:
             try:
@@ -173,7 +175,7 @@ def safe_block(text: object, indent: str = "    ") -> str:
     return "\n".join(indent + line for line in lines if line)
 
 
-async def _text_loop(command: list[str]) -> int:
+async def _text_loop(command: list[str], cwd: str | None = None) -> int:
     # Only one question is on screen at a time, and every answer goes to it by id.
     shown: str | None = None  # id of the question on screen
     shown_at = 0.0  # when it was shown
@@ -213,7 +215,7 @@ async def _text_loop(command: list[str]) -> int:
             print(f"\n[{n}] failed: {safe(event['error'])}")
         # progress stays quiet, as in the design
 
-    harness = AcpHarness(command, on_event=on_event)
+    harness = AcpHarness(command, on_event=on_event, cwd=cwd)
     try:
         await harness.start()
     except (OSError, ValueError) as exc:
