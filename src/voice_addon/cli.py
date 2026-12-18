@@ -69,27 +69,30 @@ def safe_block(text: object, indent: str = "    ") -> str:
 
 
 async def _text_loop(command: list[str]) -> int:
-    # Questions wait in a queue. Only the first one is shown, and every answer goes
-    # to the question on screen.
-    questions: list[dict] = []
-    shown_at = 0.0  # when the question on screen was shown
-    shown_count = 0  # how many questions have been shown
+    # Only one question is on screen at a time, and every answer goes to it by id.
+    shown: str | None = None  # id of the question on screen
+    shown_at = 0.0  # when it was shown
     numbers: dict[str, int] = {}
     loop = asyncio.get_running_loop()
+    harness: AcpHarness
 
     def number(task_id: str) -> int:
         return numbers.setdefault(task_id, len(numbers) + 1)
 
-    def show_question() -> None:
-        nonlocal shown_at, shown_count
-        if not questions:
+    def show_next() -> None:
+        """Show the oldest open question, unless it is already on screen."""
+        nonlocal shown, shown_at
+        open_now = harness.questions()
+        if not open_now:
+            shown = None
             return
-        q = questions[0]
-        n = number(q["task"])
-        options = " / ".join(safe(o) for o in q["options"])
-        print(f"\n[{n}] asks: {safe(q['text'])}  ({options})\n[{n}] your answer: ", end="")
-        shown_at = loop.time()
-        shown_count += 1
+        q = open_now[0]
+        if q.id == shown:
+            return
+        n = number(q.task)
+        options = " / ".join(safe(o.name) for o in q.options)
+        print(f"\n[{n}] asks: {safe(q.text)}  ({options})\n[{n}] your answer: ", end="")
+        shown, shown_at = q.id, loop.time()
 
     def on_event(event: dict) -> None:
         n = number(event["task"])
@@ -97,9 +100,8 @@ async def _text_loop(command: list[str]) -> int:
         if kind == "result":
             print(f"\n[{n}] done:\n{safe_block(event['text']) or '    (no text)'}")
         elif kind == "question":
-            questions.append(event)
-            if len(questions) == 1:
-                show_question()
+            if shown is None:
+                show_next()
             else:
                 print(f"\n[{n}] has a question too. It comes after this one.")
         elif kind == "failed":
@@ -117,55 +119,46 @@ async def _text_loop(command: list[str]) -> int:
     def by_number(n: str) -> str:
         return next(t for t, i in numbers.items() if i == int(n))
 
-    def drop_answered() -> None:
-        """Forget questions of tasks that no longer wait, and show the next one."""
-        status = {t.id: t.status for t in harness.tasks()}
-        first = questions[0] if questions else None
-        questions[:] = [q for q in questions if status.get(q["task"]) == "needs_you"]
-        if questions and questions[0] is not first:
-            show_question()
-
     try:
         while True:
-            shown_before = shown_count
             raw = await loop.run_in_executor(None, sys.stdin.readline)
             line = raw.strip()
             if raw == "" or line == "/quit":  # end of input or quit
                 break
             if not line:
                 continue
-            drop_answered()
+            open_ids = {q.id for q in harness.questions()}
+            if shown is not None and shown not in open_ids:
+                shown = None  # its task was cancelled or finished
             try:
                 if line == "/tasks":
                     for task in harness.tasks():
                         print(f"[{number(task.id)}] {task.status:10} {safe(task.name)}")
                 elif line.startswith("/cancel "):
                     await harness.cancel(by_number(line.split()[1]))
-                    drop_answered()
                 elif line.startswith("/steer "):
                     _, n, words = line.split(" ", 2)
                     await harness.steer(by_number(n), words)
                 elif line.startswith("/"):
                     print("Unknown command.")
-                elif questions and (
-                    shown_count != shown_before and loop.time() - shown_at < TOO_FAST_S
-                ):
-                    # Sent right as the question appeared: typed before it, not an answer.
-                    print(f"[{number(questions[0]['task'])}] That came before the question.")
-                    show_question()
-                elif questions:
-                    task_id = questions[0]["task"]
-                    if await harness.answer(task_id, line):
-                        questions.pop(0)
-                        show_question()
-                    else:
-                        print(f"[{number(task_id)}] Did not catch that. Say one of the options.")
-                        show_question()
+                elif shown is not None and loop.time() - shown_at < TOO_FAST_S:
+                    # Too soon after the question appeared: typed before it, not an answer.
+                    print("That came before the question.", end="")
+                    shown = None  # show it again
+                elif shown is not None:
+                    question_id, shown = shown, None  # answered, or shown again below
+                    try:
+                        if not await harness.answer(question_id, line):
+                            print("Did not catch that. Say one of the options.", end="")
+                    except ValueError:
+                        print("That question is no longer open.", end="")
                 else:
                     task_id = await harness.submit(line)
                     print(f"[{number(task_id)}] on it")
             except (StopIteration, ValueError, KeyError, IndexError):
                 print("No such task.")
+            await asyncio.sleep(0)  # let the agent see the answer before the next question
+            show_next()
     finally:
         await harness.close()
     return 0

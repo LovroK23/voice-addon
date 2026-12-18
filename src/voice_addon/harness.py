@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
+import logging
 import os
 import re
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -55,8 +58,17 @@ class Task:
     text: str = ""
     stop_reason: str | None = None
     _runner: asyncio.Task | None = field(default=None, repr=False)
-    _question: asyncio.Future | None = field(default=None, repr=False)
-    _options: list[PermissionOption] = field(default_factory=list, repr=False)
+
+
+@dataclass
+class Question:
+    """One permission request from the agent, waiting for the user."""
+
+    id: str
+    task: str
+    text: str
+    options: list[PermissionOption]
+    _answer: asyncio.Future = field(repr=False)
 
 
 # Whole replies that clearly mean yes. Anything longer or vaguer is not a yes.
@@ -117,6 +129,8 @@ class AcpHarness:
         self.cwd = cwd or os.getcwd()
         self.on_event = on_event
         self._tasks: dict[str, Task] = {}
+        self._questions: dict[str, Question] = {}
+        self._question_ids = itertools.count(1)
         self._proc: asyncio.subprocess.Process | None = None
         self._conn = None
 
@@ -173,21 +187,33 @@ class AcpHarness:
 
     async def cancel(self, task_id: str) -> None:
         item = self._task(task_id)
-        if item._question and not item._question.done():
-            item._question.set_result(None)
-        await self._conn.cancel(session_id=task_id)
         item.status = "called_off"
+        for question in self.questions(task_id):
+            question._answer.set_result(None)
+        await self._conn.cancel(session_id=task_id)
 
-    async def answer(self, task_id: str, reply: str) -> bool:
-        """Answer the task's open question. False if the reply matched no option."""
-        item = self._task(task_id)
-        if item._question is None or item._question.done():
-            raise ValueError(f"task {task_id} has no open question")
-        option_id = pick_option(reply, item._options)
+    async def answer(self, question_id: str, reply: str) -> bool:
+        """Answer one open question by its id. False if the reply matched no option.
+
+        Raises ValueError when that question is no longer open, so an answer meant
+        for one question can never land on another.
+        """
+        question = self._questions.get(question_id)
+        if question is None or question._answer.done():
+            raise ValueError(f"question {question_id} is not open")
+        option_id = pick_option(reply, question.options)
         if option_id is None:
             return False
-        item._question.set_result(option_id)
+        question._answer.set_result(option_id)
         return True
+
+    def questions(self, task_id: str | None = None) -> list[Question]:
+        """Open questions, oldest first, for one task or for all."""
+        return [
+            q
+            for q in self._questions.values()
+            if not q._answer.done() and (task_id is None or q.task == task_id)
+        ]
 
     def tasks(self) -> list[Task]:
         return list(self._tasks.values())
@@ -245,20 +271,29 @@ class AcpHarness:
         item = self._tasks.get(session_id)
         if item is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-        item._options = list(options)
-        item._question = asyncio.get_running_loop().create_future()
+        question = Question(
+            id=f"q{next(self._question_ids)}",
+            task=item.id,
+            text=tool_call.title or "The agent needs your permission.",
+            options=list(options),
+            _answer=asyncio.get_running_loop().create_future(),
+        )
+        self._questions[question.id] = question
         item.status = "needs_you"
         self._emit(
             {
                 "type": "question",
                 "task": item.id,
-                "text": tool_call.title or "The agent needs your permission.",
+                "question": question.id,
+                "text": question.text,
                 "options": [o.name for o in options],
             }
         )
-        option_id = await item._question
-        item._question = None
-        if item.status == "needs_you":
+        try:
+            option_id = await question._answer
+        finally:
+            del self._questions[question.id]
+        if item.status == "needs_you" and not self.questions(item.id):
             item.status = "running"
         if option_id is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
@@ -276,6 +311,20 @@ def _short_name(task: str, words: int = 6) -> str:
     parts = task.split()
     name = " ".join(parts[:words])
     return name + ("…" if len(parts) > words else "")
+
+
+class _QuietUnknownNotifications(logging.Filter):
+    """Agents send their own notifications (e.g. quota updates). We ignore them quietly."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        unknown = isinstance(exc, RequestError) and "not found" in str(exc).lower()
+        return not (unknown and record.getMessage().startswith("Unhandled error while handling"))
+
+
+logging.getLogger("acp.connection").addFilter(_QuietUnknownNotifications())
+# Agents also send notifications from the unstable protocol, which we do not use.
+warnings.filterwarnings("ignore", message=r"The method .* is part of the unstable protocol")
 
 
 class _Client(Client):

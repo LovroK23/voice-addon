@@ -76,7 +76,7 @@ def test_question_is_asked_and_answer_goes_back():
             assert question["text"] == "Delete the old branch?"
             assert question["options"] == ["Allow", "Reject"]
             assert t.h.tasks()[0].status == "needs_you"
-            assert await t.h.answer(task, "yeah go ahead")
+            assert await t.h.answer(question["question"], "yeah go ahead")
             await t.h.wait(task)
             assert t.of("result")[0]["text"] == "chose: yes"
 
@@ -88,8 +88,9 @@ def test_unclear_answer_is_not_taken():
         async with Harness() as t:
             task = await t.h.submit("ask something")
             await until(lambda: t.of("question"))
-            assert not await t.h.answer(task, "hmm, what was that")
-            assert await t.h.answer(task, "no, don't")
+            qid = t.of("question")[0]["question"]
+            assert not await t.h.answer(qid, "hmm, what was that")
+            assert await t.h.answer(qid, "no, don't")
             await t.h.wait(task)
             assert t.of("result")[0]["text"] == "chose: no"
 
@@ -183,3 +184,38 @@ def test_safe_strips_control_and_format_characters():
     assert safe("a\u202eb\u200bc") == "abc"  # bidi override and zero-width space
     assert safe("line one\n[2] asks: fake") == "line one [2] asks: fake"
     assert safe_block("first\n[2] asks: fake") == "    first\n    [2] asks: fake"
+
+
+def test_answer_goes_only_to_the_open_question():
+    async def go():
+        async with Harness() as t:
+            a = await t.h.submit("ask first")
+            b = await t.h.submit("ask second")
+            await until(lambda: len(t.of("question")) == 2)
+            qa, qb = (
+                next(e["question"] for e in t.of("question") if e["task"] == x) for x in (a, b)
+            )
+            assert [q.id for q in t.h.questions()] == [e["question"] for e in t.of("question")]
+            assert await t.h.answer(qb, "no")
+            await t.h.wait(b)
+            # the answered question is closed: a second answer cannot land anywhere
+            try:
+                await t.h.answer(qb, "yes")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("closed question took an answer")
+            assert t.h.tasks()[0].status == "needs_you"
+            await t.h.cancel(a)
+            await t.h.wait(a)
+            assert t.h.questions() == []
+            try:
+                await t.h.answer(qa, "yes")  # cancelled with its task
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("cancelled question took an answer")
+            texts = {e["task"]: e["text"] for e in t.of("result")}
+            assert texts == {b: "chose: no"}
+
+    run(go())
