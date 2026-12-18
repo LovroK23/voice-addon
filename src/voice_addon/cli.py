@@ -57,8 +57,13 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# The only variables read from .env. Anything else in the file is ignored, so a .env
+# in some other folder cannot change how the agent subprocess runs.
+ENV_KEYS = frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY"})
+
+
 def load_env(path: str = ".env") -> None:
-    """Read KEY=value lines from a .env file. Variables already set are kept."""
+    """Read the API key from a .env file. Variables already set are kept."""
     try:
         with open(path, encoding="utf-8") as file:
             lines = file.read().splitlines()
@@ -70,7 +75,7 @@ def load_env(path: str = ".env") -> None:
             continue
         key, value = line.split("=", 1)
         key, value = key.strip().removeprefix("export ").strip(), value.strip().strip("\"'")
-        if key and value and key not in os.environ:
+        if key in ENV_KEYS and value and key not in os.environ:
             os.environ[key] = value
 
 

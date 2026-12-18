@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -225,15 +226,17 @@ def test_load_env_reads_keys_and_keeps_existing(tmp_path, monkeypatch):
     from voice_addon.cli import load_env
 
     env = tmp_path / ".env"
-    env.write_text('# comment\nA_KEY="one"\nexport B_KEY=two\nEMPTY=\nC_KEY=new\n')
-    monkeypatch.delenv("A_KEY", raising=False)
-    monkeypatch.delenv("B_KEY", raising=False)
-    monkeypatch.delenv("EMPTY", raising=False)
-    monkeypatch.setenv("C_KEY", "old")
+    env.write_text(
+        '# comment\nexport GEMINI_API_KEY="one"\nGOOGLE_API_KEY=keep\n'
+        "NODE_OPTIONS=--require=evil.js\nPATH=/tmp\n"
+    )
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "old")
+    monkeypatch.delenv("NODE_OPTIONS", raising=False)
+    path_before = os.environ["PATH"]
     load_env(str(env))
-    import os
 
-    assert os.environ["A_KEY"] == "one"
-    assert os.environ["B_KEY"] == "two"
-    assert "EMPTY" not in os.environ
-    assert os.environ["C_KEY"] == "old"
+    assert os.environ["GEMINI_API_KEY"] == "one"
+    assert os.environ["GOOGLE_API_KEY"] == "old"  # already set: kept
+    assert "NODE_OPTIONS" not in os.environ  # only the API keys are read
+    assert os.environ["PATH"] == path_before
