@@ -174,3 +174,12 @@ def test_pick_option_fails_closed():
     # without a reject option a no just asks again
     only_allow = [options[0]]
     assert pick_option("no", only_allow) is None
+
+
+def test_safe_strips_control_and_format_characters():
+    from voice_addon.cli import safe, safe_block
+
+    assert safe("ok\x1b[2J\x1b]0;title\x07 done") == "ok[2J]0;title done"
+    assert safe("a\u202eb\u200bc") == "abc"  # bidi override and zero-width space
+    assert safe("line one\n[2] asks: fake") == "line one [2] asks: fake"
+    assert safe_block("first\n[2] asks: fake") == "    first\n    [2] asks: fake"

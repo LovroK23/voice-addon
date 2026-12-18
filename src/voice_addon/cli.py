@@ -13,6 +13,7 @@ import asyncio
 import re
 import shlex
 import sys
+import unicodedata
 
 from voice_addon import __version__
 from voice_addon.harness import AcpHarness
@@ -44,35 +45,63 @@ def main(argv: list[str] | None = None) -> int:
 # A line sent this soon after a question was typed before it could be read.
 TOO_FAST_S = 1.0
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
 
 def safe(text: object) -> str:
-    """Agent text with control characters and escape sequences removed."""
-    return _CONTROL.sub("", str(text))
+    """One line of agent text, safe to print.
+
+    Drops control and format characters (escape sequences, bidi overrides,
+    zero-width characters) and folds newlines and tabs into spaces, so agent text
+    cannot move the cursor or fake a line of our own.
+    """
+    kept = []
+    for ch in str(text):
+        if ch in "\n\r\t":
+            kept.append(" ")
+        elif unicodedata.category(ch) not in ("Cc", "Cf"):
+            kept.append(ch)
+    return re.sub(r" {2,}", " ", "".join(kept)).strip()
+
+
+def safe_block(text: object, indent: str = "    ") -> str:
+    """Several lines of agent text, each made safe and indented under ours."""
+    lines = [safe(line) for line in str(text).splitlines()]
+    return "\n".join(indent + line for line in lines if line)
 
 
 async def _text_loop(command: list[str]) -> int:
-    open_question: list[str] = []  # task ids waiting for an answer, oldest first
-    asked = 0  # how many questions have arrived
-    asked_at = 0.0  # when the last one arrived
+    # Questions wait in a queue. Only the first one is shown, and every answer goes
+    # to the question on screen.
+    questions: list[dict] = []
+    shown_at = 0.0  # when the question on screen was shown
+    shown_count = 0  # how many questions have been shown
     numbers: dict[str, int] = {}
+    loop = asyncio.get_running_loop()
 
     def number(task_id: str) -> int:
         return numbers.setdefault(task_id, len(numbers) + 1)
 
+    def show_question() -> None:
+        nonlocal shown_at, shown_count
+        if not questions:
+            return
+        q = questions[0]
+        n = number(q["task"])
+        options = " / ".join(safe(o) for o in q["options"])
+        print(f"\n[{n}] asks: {safe(q['text'])}  ({options})\n[{n}] your answer: ", end="")
+        shown_at = loop.time()
+        shown_count += 1
+
     def on_event(event: dict) -> None:
-        nonlocal asked, asked_at
         n = number(event["task"])
         kind = event["type"]
         if kind == "result":
-            print(f"\n[{n}] done: {safe(event['text']) or '(no text)'}")
+            print(f"\n[{n}] done:\n{safe_block(event['text']) or '    (no text)'}")
         elif kind == "question":
-            asked += 1
-            asked_at = asyncio.get_running_loop().time()
-            open_question.append(event["task"])
-            options = " / ".join(safe(o) for o in event["options"])
-            print(f"\n[{n}] asks: {safe(event['text'])}  ({options})\n[{n}] your answer: ", end="")
+            questions.append(event)
+            if len(questions) == 1:
+                show_question()
+            else:
+                print(f"\n[{n}] has a question too. It comes after this one.")
         elif kind == "failed":
             print(f"\n[{n}] failed: {safe(event['error'])}")
         # progress stays quiet, as in the design
@@ -89,13 +118,16 @@ async def _text_loop(command: list[str]) -> int:
         return next(t for t, i in numbers.items() if i == int(n))
 
     def drop_answered() -> None:
+        """Forget questions of tasks that no longer wait, and show the next one."""
         status = {t.id: t.status for t in harness.tasks()}
-        open_question[:] = [t for t in open_question if status.get(t) == "needs_you"]
+        first = questions[0] if questions else None
+        questions[:] = [q for q in questions if status.get(q["task"]) == "needs_you"]
+        if questions and questions[0] is not first:
+            show_question()
 
-    loop = asyncio.get_running_loop()
     try:
         while True:
-            asked_before = asked
+            shown_before = shown_count
             raw = await loop.run_in_executor(None, sys.stdin.readline)
             line = raw.strip()
             if raw == "" or line == "/quit":  # end of input or quit
@@ -115,23 +147,20 @@ async def _text_loop(command: list[str]) -> int:
                     await harness.steer(by_number(n), words)
                 elif line.startswith("/"):
                     print("Unknown command.")
-                elif (
-                    open_question and asked != asked_before and loop.time() - asked_at < TOO_FAST_S
+                elif questions and (
+                    shown_count != shown_before and loop.time() - shown_at < TOO_FAST_S
                 ):
                     # Sent right as the question appeared: typed before it, not an answer.
-                    print(
-                        f"[{number(open_question[0])}] That came before the question. Answer again: ",
-                        end="",
-                    )
-                elif open_question:
-                    task_id = open_question[0]
+                    print(f"[{number(questions[0]['task'])}] That came before the question.")
+                    show_question()
+                elif questions:
+                    task_id = questions[0]["task"]
                     if await harness.answer(task_id, line):
-                        open_question.pop(0)
+                        questions.pop(0)
+                        show_question()
                     else:
-                        print(
-                            f"[{number(task_id)}] Did not catch that. Say one of the options: ",
-                            end="",
-                        )
+                        print(f"[{number(task_id)}] Did not catch that. Say one of the options.")
+                        show_question()
                 else:
                     task_id = await harness.submit(line)
                     print(f"[{number(task_id)}] on it")
