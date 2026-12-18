@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent", help='command that starts the ACP agent, e.g. "gemini --acp"')
     parser.add_argument("--text", action="store_true", help="type instead of talking")
     parser.add_argument("--cwd", default=None, help="folder the agent works in (default: here)")
-    parser.add_argument("--model", default=None, help="voice model (default: gemini-live-1)")
+    parser.add_argument("--model", default=None, help="voice model (default: gemini-4-live)")
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
     parser.add_argument("--input-device", default=None, help="microphone (name or number)")
