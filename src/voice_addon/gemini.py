@@ -17,7 +17,7 @@ from typing import Any
 
 from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, When
 
-DEFAULT_MODEL = "gemini-live-1"
+DEFAULT_MODEL = "gemini-4-live"  # GA, async tools; gemini-live-1 is not open to every key
 
 _SCHEDULING = {"now": "INTERRUPT", "when_idle": "WHEN_IDLE", "silent": "SILENT"}
 
@@ -129,7 +129,13 @@ class GeminiLive:
         on_event: Callable[[EngineEvent], Any],
     ) -> None:
         genai, _ = _genai()
-        client = genai.Client(api_key=self.api_key) if self.api_key else genai.Client()
+        # The Live API is served on v1beta; the SDK's default version gives HTTP 404.
+        options = {"api_version": "v1beta"}
+        client = (
+            genai.Client(api_key=self.api_key, http_options=options)
+            if self.api_key
+            else genai.Client(http_options=options)
+        )
         config = build_config(instructions, tools, self.voice, self.language)
         self._context = client.aio.live.connect(model=self.model, config=config)
         self._session = await self._context.__aenter__()

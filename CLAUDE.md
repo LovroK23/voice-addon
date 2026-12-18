@@ -141,14 +141,20 @@ after the call ends, because the harness has its own memory.
   echo cancellation yet: use headphones.
 - The "mm-hm" is a short hum made in code, a placeholder until there is a real voice.
 - **First voice engine: Gemini Live** (`gemini.py`, extra `[gemini]`). Default model
-  `gemini-live-1` (GA, async tools). Its own activity detection is off, our
+  `gemini-4-live` (GA, async tools; `gemini-live-1` is not open to every key). Its own activity detection is off, our
   turn-taking sends `activity_start`/`activity_end`. Input and output transcription
   on. Tools are `NON_BLOCKING`; results go back with `SILENT` or `WHEN_IDLE`. Notes
   go in with `send_client_content`. Docs checked 2026-12-18; the
   docs now live under aistudio.google.com/docs/live-api.
 - Audio (`audio_io.py`, extra `[audio]`): sounddevice, 16 kHz in, 24 kHz out, 20 ms
   frames. VAD (`vad.py`): energy with an adaptive floor, no dependencies.
-- Not yet tried with a real API key and microphone.
+- Tried with a real key on 2026-12-18, a recorded question instead of the microphone:
+  Gemini heard it and answered. The Live API needs `api_version="v1beta"`.
+- **Gemini sends the input transcript only after `activity_end`**, not while the user
+  speaks (checked 2026-12-18; no interim transcripts came). So "sounds finished" cannot
+  work on Gemini's transcript, and turns end on the 1.2 s no-words rule. Next step: a
+  streaming transcriber of our own beside it (for example a second Live session with
+  `gemini-transcribe-live-1`), feeding `TurnTaker.transcript`.
 - Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
 
 ### Harness connector on ACP (checked against the spec, 2026-12-18)

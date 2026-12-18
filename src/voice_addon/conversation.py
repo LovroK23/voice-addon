@@ -99,18 +99,27 @@ TOOLS = [
 ]
 
 
-_BRACKETS = re.compile(r"[\[\]<>{}]|task-output", re.IGNORECASE)
+_SAFE_PUNCTUATION = set(".,:;!?'\"-_/()@#%&+=*~$|")
+_TAG_WORD = re.compile(r"task\W*output", re.IGNORECASE)
 
 
 def untrusted(text: object, limit: int | None = None) -> str:
-    """Agent text made safe to put in a note: no brackets, tags or control characters."""
+    """Agent text made safe to put in a note.
+
+    An allowlist: letters, digits, spaces and plain punctuation stay; everything else
+    (brackets of any script, symbols, control and format characters) becomes a space.
+    """
     text = unicodedata.normalize("NFKC", str(text))
-    # Drop every opening or closing bracket of any script, then the ASCII ones.
-    text = "".join(
-        " " if unicodedata.category(ch) in ("Ps", "Pe", "Pi", "Pf") else ch for ch in text
-    )
-    text = _BRACKETS.sub(" ", text)
-    text = "".join(ch if ch.isprintable() or ch in "\n\t" else " " for ch in text)
+    kept = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category[0] in "LN" or (ch.isascii() and ch in _SAFE_PUNCTUATION):
+            kept.append(ch)
+        elif category == "Pd":
+            kept.append("-")
+        else:
+            kept.append(" ")
+    text = _TAG_WORD.sub(" ", "".join(kept))
     text = re.sub(r"\s+", " ", text).strip()
     return text[:limit] if limit else text
 

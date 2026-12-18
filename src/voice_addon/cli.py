@@ -48,8 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     command = shlex.split(args.agent)
     if args.text:
         return asyncio.run(_text_loop(command))
-    keys = {**load_env(), **{k: os.environ[k] for k in ENV_KEYS if os.environ.get(k)}}
-    api_key = keys.get("GEMINI_API_KEY") or keys.get("GOOGLE_API_KEY")
+    # A key set in the shell wins; .env is only the fallback.
+    shell = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    dotenv = load_env() if not shell else {}
+    api_key = shell or dotenv.get("GEMINI_API_KEY") or dotenv.get("GOOGLE_API_KEY")
     if not api_key:
         print("Set GEMINI_API_KEY (in .env or the shell) to talk, or use --text.", file=sys.stderr)
         return 1
