@@ -17,6 +17,7 @@ from typing import Any
 
 from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, When
 
+DEFAULT_TRANSCRIBER = "gemini-transcribe-live-1"
 DEFAULT_MODEL = "gemini-4-live"  # GA, async tools; gemini-live-1 is not open to every key
 
 _SCHEDULING = {"now": "INTERRUPT", "when_idle": "WHEN_IDLE", "silent": "SILENT"}
@@ -128,14 +129,7 @@ class GeminiLive:
         tools: list[ToolSpec],
         on_event: Callable[[EngineEvent], Any],
     ) -> None:
-        genai, _ = _genai()
-        # The Live API is served on v1beta; the SDK's default version gives HTTP 404.
-        options = {"api_version": "v1beta"}
-        client = (
-            genai.Client(api_key=self.api_key, http_options=options)
-            if self.api_key
-            else genai.Client(http_options=options)
-        )
+        client = _client(self.api_key)
         config = build_config(instructions, tools, self.voice, self.language)
         self._context = client.aio.live.connect(model=self.model, config=config)
         self._session = await self._context.__aenter__()
@@ -194,6 +188,92 @@ class GeminiLive:
         )
 
     async def close(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._reader
+        if self._context is not None:
+            with contextlib.suppress(Exception):
+                await self._context.__aexit__(None, None, None)
+            self._context = None
+
+
+def _client(api_key: str | None):
+    genai, _ = _genai()
+    # The Live API is served on v1beta; the SDK's default version gives HTTP 404.
+    options = {"api_version": "v1beta"}
+    return (
+        genai.Client(api_key=api_key, http_options=options)
+        if api_key
+        else genai.Client(http_options=options)
+    )
+
+
+def translate_transcript(message: Any) -> tuple[str, bool] | None:
+    """A transcriber message as (text so far, final), or None."""
+    content = getattr(message, "server_content", None)
+    if content is None:
+        return None
+    if content.input_transcription and content.input_transcription.text:
+        return content.input_transcription.text, True
+    interim = content.interim_input_transcription
+    if interim and interim.text:
+        return interim.text, False
+    return None
+
+
+class GeminiTranscriber:
+    """Streaming transcription with a second Live session (checked 2026-12-18).
+
+    ``gemini-transcribe-live-1`` sends the whole text of the current stretch of speech
+    about every 250 ms, 0.3 to 0.5 s behind the voice, and a final text about a second
+    after the speech stops. The voice engine itself only transcribes after the turn.
+    """
+
+    input_rate = 16000
+
+    def __init__(self, model: str = DEFAULT_TRANSCRIBER, api_key: str | None = None) -> None:
+        self.model = model
+        self.api_key = api_key
+        self._session = None
+        self._context = None
+        self._reader: asyncio.Task | None = None
+        self.alive = False
+
+    async def connect(self, on_text: Callable[[str, bool], Any]) -> None:
+        client = _client(self.api_key)
+        self._context = client.aio.live.connect(
+            model=self.model, config={"input_audio_transcription": {}}
+        )
+        self._session = await self._context.__aenter__()
+        self.alive = True
+        self._reader = asyncio.create_task(self._read(on_text))
+
+    async def _read(self, on_text: Callable[[str, bool], Any]) -> None:
+        try:
+            while True:
+                async for message in self._session.receive():
+                    found = translate_transcript(message)
+                    if found:
+                        result = on_text(*found)
+                        if asyncio.iscoroutine(result):
+                            await result
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - turn-taking falls back to pauses alone
+            self.alive = False
+
+    async def send_audio(self, pcm: bytes) -> None:
+        _, types = _genai()
+        try:
+            await self._session.send_realtime_input(
+                audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={self.input_rate}")
+            )
+        except Exception:  # noqa: BLE001 - a dead transcriber must not stop the call
+            self.alive = False
+
+    async def close(self) -> None:
+        self.alive = False
         if self._reader is not None:
             self._reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

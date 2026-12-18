@@ -1,4 +1,4 @@
-from voice_addon.turn_taking import TurnConfig, TurnTaker, sounds_finished
+from voice_addon.turn_taking import TurnConfig, TurnTaker, interruption, sounds_finished
 
 
 def run(steps, config=None):
@@ -130,3 +130,34 @@ def test_no_words_ends_turn_only_when_enabled():
     tt.silence(3500)
     tt.tick(4800)
     assert [e["type"] for e in events] == ["speech_start", "pause_start"]
+
+
+def test_stale_transcript_does_not_end_the_turn():
+    events = []
+    tt = TurnTaker(TurnConfig(fresh_ms=250), on_event=events.append)
+    tt.speech(0)
+    tt.transcript("look at the readme", at=900)  # made before the pause
+    tt.silence(1000)
+    tt.tick(1600)
+    assert [e["type"] for e in events] == ["speech_start", "pause_start"]
+    # the transcriber catches up after the pause: the sentence goes on
+    tt.transcript("look at the readme and", at=1300)
+    tt.tick(2000)
+    assert events[-1]["type"] == "pause_start"
+    tt.transcript("look at the readme and then tell me", at=1500)
+    tt.tick(2100)
+    assert events[-1]["type"] == "end_of_turn"
+    assert events[-1]["reason"] == "sounds_finished"
+
+
+def test_interruption_words():
+    assert interruption("yeah") == "backchannel"
+    assert interruption("mm-hm, okay, yeah") == "backchannel"
+    assert interruption("I see") == "backchannel"
+    assert interruption("stop") == "stop"
+    assert interruption("wait a second") == "stop"
+    assert interruption("No.") == "stop"
+    assert interruption("what about the") == "words"
+    assert interruption("okay so what about the tests") == "words"
+    assert interruption("the tests") == "unclear"
+    assert interruption("") == "unclear"

@@ -17,6 +17,9 @@ The rule:
 - any pause of at least ``max_pause_ms``: end of turn anyway
 - optional: no words at all and a pause of at least ``no_words_end_ms``: end of turn,
   for when the transcript has not arrived (yet)
+- optional: with ``fresh_ms`` set, words only count as finished once the transcript was
+  updated at least ``fresh_ms`` after the pause began. A streaming transcript lags the
+  voice, and a stale one can look finished in the middle of a sentence.
 """
 
 from __future__ import annotations
@@ -74,12 +77,44 @@ def sounds_finished(text: str) -> bool:
     return word not in OPEN_ENDINGS
 
 
+# Words that keep the assistant talking when said over it.
+BACKCHANNEL_WORDS = frozenset(
+    {
+        "yeah", "yes", "yep", "yup", "mm", "hm", "mhm", "mmhm", "hmm", "uh", "huh", "uh-huh",
+        "mm-hm", "okay", "ok", "right", "sure", "aha", "ah", "oh", "cool", "nice", "great",
+        "alright", "fine", "good", "got", "it", "i", "see", "true", "exactly",
+    }
+)  # fmt: skip
+# One of these over the assistant means stop, even alone.
+STOP_WORDS = frozenset(
+    {"stop", "wait", "hold", "pause", "no", "cancel", "sorry", "excuse", "actually", "hang"}
+)
+
+
+def interruption(text: str) -> str:
+    """What words said over the assistant mean.
+
+    ``stop`` (a stop word), ``words`` (3 or more words that are not all backchannel),
+    ``backchannel`` (only words like "yeah" and "mm-hm") or ``unclear`` (too few words).
+    """
+    words = _normalise(text).split()
+    if any(w in STOP_WORDS for w in words):
+        return "stop"
+    if not words:
+        return "unclear"
+    real = [w for w in words if w not in BACKCHANNEL_WORDS]
+    if not real:
+        return "backchannel"
+    return "words" if len(words) >= 3 else "unclear"
+
+
 @dataclass
 class TurnConfig:
     quick_end_ms: float = 500
     backchannel_ms: float = 1500
     max_pause_ms: float = 3000
     no_words_end_ms: float | None = None
+    fresh_ms: float | None = None
 
 
 @dataclass
@@ -92,6 +127,7 @@ class TurnTaker:
     _turn_start: float | None = field(default=None, init=False)
     _silence_since: float | None = field(default=None, init=False)
     _backchannel_sent: bool = field(default=False, init=False)
+    _text_at: float | None = field(default=None, init=False)
 
     def speech(self, now: float) -> None:
         if self.state == "speaking":
@@ -111,15 +147,20 @@ class TurnTaker:
         self._silence_since = since
         self.on_event({"type": "pause_start", "at": since})
 
-    def transcript(self, text: str) -> None:
+    def transcript(self, text: str, at: float | None = None) -> None:
+        """The words so far; ``at`` is when this transcript was made (ms)."""
         self.text = text or ""
+        self._text_at = at
 
     def tick(self, now: float) -> None:
         if self.state != "pause":
             return
         pause = now - self._silence_since
-        finished = sounds_finished(self.text)
         cfg = self.config
+        fresh = cfg.fresh_ms is None or (
+            self._text_at is not None and self._text_at >= self._silence_since + cfg.fresh_ms
+        )
+        finished = sounds_finished(self.text) and fresh
         if finished and pause >= cfg.quick_end_ms:
             self._end_turn(now, "sounds_finished")
         elif pause >= cfg.max_pause_ms:
@@ -130,7 +171,11 @@ class TurnTaker:
             and pause >= cfg.no_words_end_ms
         ):
             self._end_turn(now, "no_words")
-        elif not finished and not self._backchannel_sent and pause >= cfg.backchannel_ms:
+        elif (
+            not sounds_finished(self.text)
+            and not self._backchannel_sent
+            and pause >= cfg.backchannel_ms
+        ):
             self._backchannel_sent = True
             self.on_event(
                 {"type": "backchannel", "text": self.text.strip(), "pause_ms": pause, "at": now}
@@ -165,3 +210,4 @@ class TurnTaker:
         self._turn_start = None
         self._silence_since = None
         self._backchannel_sent = False
+        self._text_at = None

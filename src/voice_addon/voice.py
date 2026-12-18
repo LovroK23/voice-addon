@@ -70,3 +70,19 @@ class VoiceEngine(Protocol):
         """Answer a tool call."""
 
     async def close(self) -> None: ...
+
+
+class Transcriber(Protocol):
+    """A streaming transcriber beside the voice engine, for turn-taking only.
+
+    ``on_text(text, final)`` gets the words of the current stretch of speech so far,
+    a few times a second, and ``final=True`` once that stretch is done.
+    """
+
+    input_rate: int
+
+    async def connect(self, on_text: Callable[[str, bool], Any]) -> None: ...
+
+    async def send_audio(self, pcm: bytes) -> None: ...
+
+    async def close(self) -> None: ...

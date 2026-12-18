@@ -19,6 +19,7 @@ How it behaves (see the design in CLAUDE.md):
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import secrets
 import time
@@ -28,9 +29,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from voice_addon.turn_taking import TurnConfig, TurnTaker
+from voice_addon.turn_taking import TurnConfig, TurnTaker, interruption
 from voice_addon.vad import Vad
-from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, VoiceEngine, When
+from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, Transcriber, VoiceEngine, When
 
 INSTRUCTIONS = """\
 You are the voice of an agent harness. You talk with the user. Real work is done by \
@@ -132,6 +133,39 @@ def output(text: object, limit: int | None = None) -> str:
     return f"<{tag}>{untrusted(text, limit)}</{tag}>"
 
 
+def _words(text: str) -> list[str]:
+    return re.sub(r"[^\w' ]+", " ", text.lower()).split()
+
+
+def _after(text: str, before: str) -> str:
+    """The part of ``text`` that comes after ``before``, compared word by word.
+
+    Case, punctuation and word breaks may change between two transcripts of the same
+    speech ("read me." becomes "README"), so words are compared loosely. If ``text``
+    does not start with ``before``, all of it is new.
+    """
+    text = text.strip()
+    old = _words(before)
+    if not old:
+        return text
+    tokens = text.split()
+    new = [(word, t) for t, token in enumerate(tokens) for word in _words(token)]
+    i = j = 0
+    while j < len(old):
+        if i >= len(new):
+            return ""  # still the old words, perhaps fewer of them
+        word = new[i][0]
+        if word == old[j]:
+            i, j = i + 1, j + 1
+        elif j + 1 < len(old) and word == old[j] + old[j + 1]:
+            i, j = i + 1, j + 2
+        elif i + 1 < len(new) and word + new[i + 1][0] == old[j]:
+            i, j = i + 2, j + 1
+        else:
+            return text
+    return " ".join(tokens[new[i][1] :]) if i < len(new) else ""
+
+
 class Speaker(Protocol):
     played: int
 
@@ -151,7 +185,10 @@ class ConversationConfig:
     preroll_ms: float = 300  # audio kept from before speech was detected
     barge_in_boost: float = 2.0  # how much louder the user must be while it speaks
     pause_after_ms: float = 200  # user speech this long while it speaks: pause playback
-    interrupt_after_ms: float = 600  # this long: a real interruption
+    interrupt_after_ms: float = 600  # this long: a real interruption (no transcriber)
+    interrupt_after_long_ms: float = 1500  # with a transcriber, words decide; this is the cap
+    barge_words_wait_ms: float = 700  # after a short sound, wait this long for its words
+    fresh_ms: float = 250  # with a transcriber: how fresh words must be to end a turn
     idle_gap_ms: float = 400  # quiet this long before it speaks up with a note
     reply_timeout_ms: float = 10000  # give up waiting for a reply to a note
     keepalive_ms: float = 30000  # send a little silence so the engine does not hang up
@@ -176,8 +213,10 @@ class Conversation:
         clock: Callable[[], float] | None = None,
         log: Callable[[str], None] = lambda line: None,
         backchannel_sound: bytes = b"",
+        transcriber: Transcriber | None = None,
     ) -> None:
         self.engine = engine
+        self.transcriber = transcriber
         self.harness = harness
         self.speaker = speaker
         self.config = config or ConversationConfig()
@@ -187,7 +226,10 @@ class Conversation:
 
         self.vad = Vad()
         self._turn_events: list[dict] = []
-        self.turn = TurnTaker(self.config.turn, on_event=self._turn_events.append)
+        turn_config = self.config.turn
+        if transcriber is not None and turn_config.fresh_ms is None:
+            turn_config = dataclasses.replace(turn_config, fresh_ms=self.config.fresh_ms)
+        self.turn = TurnTaker(turn_config, on_event=self._turn_events.append)
 
         self.in_turn = False
         self.replying = False  # the engine is producing a reply
@@ -200,6 +242,12 @@ class Conversation:
         self._barge_start = 0.0
         self._barge_speech = 0.0
         self._paused = False
+        self._barge_quiet_since: float | None = None
+        self._live_segments: list[str] = []  # finished stretches from the transcriber
+        self._live_interim = ""
+        self._live_heard = False  # new words came since the last reset
+        self._live_stale = ""  # the transcriber's text at the last reset
+        self._live_raw = ""  # the transcriber's latest whole text
         self._user_text = ""
         self._last_turn_end = -1.0
         self._last_voice = -1e9
@@ -222,6 +270,8 @@ class Conversation:
     async def start(self) -> None:
         self.harness.on_event = self.on_harness_event
         await self.engine.connect(INSTRUCTIONS, TOOLS, self.on_engine_event)
+        if self.transcriber is not None:
+            await self.transcriber.connect(self.on_live_text)
         self._last_sent = self._last_engine = self.clock()
 
     @property
@@ -246,41 +296,46 @@ class Conversation:
 
         if self.in_turn:
             await self._send(pcm, now)
+            await self._transcribe(pcm)
             if voice:
                 self.turn.speech(now)
             else:
                 self.turn.silence(now)
         elif self._barge is not None:
             self._barge.append(pcm)
+            await self._transcribe(pcm)
             if voice:
+                self._barge_quiet_since = None
                 if self.vad.loud:  # count real sound, not the VAD's hangover
                     self._barge_speech += frame_ms
                 if not self._paused and self._barge_speech >= cfg.pause_after_ms:
                     self.speaker.pause()
                     self._paused = True
-                if self._barge_speech >= cfg.interrupt_after_ms:
-                    await self._interrupt(now)
-            else:
-                # A short sound: a backchannel, a cough or a false alarm.
-                if self._paused:
-                    self.speaker.resume()
-                    self.log("(false alarm: going on)")
-                self._barge = None
-                self._paused = False
+            elif self._barge_quiet_since is None:
+                self._barge_quiet_since = now
+            await self._judge_barge(now)
         elif voice:
             if self.speaking:
                 self._barge = list(self._preroll)
                 self._barge_start = now
                 self._barge_speech = frame_ms
+                self._barge_quiet_since = None
+                self._reset_live()
+                for frame in self._barge:
+                    await self._transcribe(frame)
             else:
+                self._reset_live()
                 await self._start_turn(now, list(self._preroll))
         elif now - self._last_sent >= cfg.keepalive_ms:
             await self._send(bytes(len(pcm)), now)
+            await self._transcribe(bytes(len(pcm)))
 
         await self._handle_turn_events()
 
     async def tick(self) -> None:
         now = self.clock()
+        if self._barge is not None:
+            await self._judge_barge(now)
         self.turn.tick(now)
         await self._handle_turn_events()
         if self.replying and now - self._last_engine > self.config.reply_timeout_ms:
@@ -299,15 +354,81 @@ class Conversation:
         await self.engine.start_user_turn()
         for frame in frames:
             await self._send(frame, now)
+            if self._barge is None:  # a barge-in already sent its audio
+                await self._transcribe(frame)
         self.turn.speech(now)
+        if self._live_text():
+            self.turn.transcript(self._live_text(), at=self.clock())
+
+    # ---------- the transcriber ----------
+
+    async def _transcribe(self, pcm: bytes) -> None:
+        if self.transcriber is None:
+            return
+        if not getattr(self.transcriber, "alive", True):
+            self.log("(live transcript stopped: turns end on pauses alone)")
+            self.transcriber = None
+            self.turn.config = dataclasses.replace(self.turn.config, fresh_ms=None)
+            return
+        await self.transcriber.send_audio(pcm)
+
+    def _reset_live(self) -> None:
+        # The transcriber does not split at our turns: its text keeps growing across
+        # pauses. Remember what it had, so only words after this point count.
+        self._live_stale = self._live_raw
+        self._live_segments = []
+        self._live_interim = ""
+        self._live_heard = False
+
+    def _live_text(self) -> str:
+        return " ".join([*self._live_segments, self._live_interim]).strip()
+
+    async def on_live_text(self, text: str, final: bool) -> None:
+        """Words from the streaming transcriber: the current stretch so far."""
+        self._live_raw = "" if final else text
+        new = _after(text, self._live_stale)
+        if final:
+            self._live_stale = ""
+        if not new:
+            return  # nothing said since the last reset
+        if final:
+            self._live_segments.append(new)
+            self._live_interim = ""
+        else:
+            self._live_heard = True
+            self._live_interim = new
+        if self.in_turn:
+            self.turn.transcript(self._live_text(), at=self.clock())
+        elif self._barge is not None:
+            await self._judge_barge(self.clock())
+
+    async def _judge_barge(self, now: float) -> None:
+        """Speech over the assistant: a real interruption, or let it go on?"""
+        cfg = self.config
+        words = interruption(self._live_text()) if self.transcriber else "unclear"
+        cap = cfg.interrupt_after_long_ms if self.transcriber else cfg.interrupt_after_ms
+        if words in ("stop", "words") or self._barge_speech >= cap:
+            await self._interrupt(now)
+            return
+        if self._barge_quiet_since is None:
+            return  # still talking
+        waited = now - self._barge_quiet_since
+        if self.transcriber is None or words == "backchannel" or waited >= cfg.barge_words_wait_ms:
+            # A backchannel, a cough or a false alarm.
+            if self._paused:
+                self.speaker.resume()
+                self.log(f"(going on: {self._live_text() or 'no words'})")
+            self._barge = None
+            self._paused = False
 
     async def _interrupt(self, now: float) -> None:
-        self.log("(interrupted)")
+        self.log(f"(interrupted: {self._live_text() or 'by voice'})")
         self._cut_reply()
         self.speaker.clear()
         self.replying = False
-        frames, self._barge, self._paused = self._barge or [], None, False
+        frames, self._paused = self._barge or [], False
         await self._start_turn(self._barge_start, frames)
+        self._barge = None
 
     def _cut_reply(self) -> None:
         """Keep only the part of the reply the user heard."""
@@ -348,7 +469,7 @@ class Conversation:
         if kind == "user_transcript":
             self._user_text += event["text"]
             if self.in_turn:
-                self.turn.transcript(self._user_text)
+                self.turn.transcript(self._user_text, at=self.clock())
             else:  # a late piece of the turn that just ended
                 self._last_user_text = self._user_text.strip()
                 user = next((m for m in reversed(self.memory) if m["role"] == "user"), None)

@@ -173,8 +173,26 @@ class FakeHarness:
         )
 
 
+class FakeTranscriber:
+    input_rate = RATE
+
+    def __init__(self):
+        self.on_text = None
+        self.frames = 0
+        self.alive = True
+
+    async def connect(self, on_text):
+        self.on_text = on_text
+
+    async def send_audio(self, pcm):
+        self.frames += 1
+
+    async def close(self):
+        pass
+
+
 class Driver:
-    def __init__(self, harness=None):
+    def __init__(self, harness=None, transcriber=None):
         self.now = 0.0
         self.engine = FakeEngine()
         self.speaker = FakeSpeaker()
@@ -186,6 +204,7 @@ class Driver:
             self.speaker,
             clock=lambda: self.now,
             log=self.lines.append,
+            transcriber=transcriber,
         )
 
     async def start(self):
@@ -211,8 +230,15 @@ class Driver:
 
     async def user_says(self, text="please do it"):
         await self.run(LOUD, 400)
-        await self.engine_event(type="user_transcript", text=text)
-        await self.run(QUIET, 800)
+        if self.talk.transcriber is not None:
+            # a live transcriber catches up shortly after the voice stops
+            await self.run(QUIET, 500)
+            await self.talk.transcriber.on_text(text, False)
+            await self.run(QUIET, 400)
+            await self.engine_event(type="user_transcript", text=text)
+        else:
+            await self.engine_event(type="user_transcript", text=text)
+            await self.run(QUIET, 800)
         await self.engine_event(type="reply_done")
 
     async def tool(self, name, **args):
@@ -575,5 +601,128 @@ def test_details_count_as_a_note_before_work_changes():
         await d.user_says("cancel it")
         await d.tool("cancel_task", task=1)
         assert d.engine.results()[-1][1]["status"] == "called off"
+
+    run(go())
+
+
+# ---------- with a live transcriber ----------
+
+
+async def live(d, text, final=False):
+    await d.talk.transcriber.on_text(text, final)
+
+
+def test_live_words_end_a_finished_turn_quickly():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.run(LOUD, 600)
+        await live(d, "look at the readme")
+        await d.run(QUIET, 500)
+        assert "end" not in d.engine.kinds()  # not trusted yet: made before the pause
+        await live(d, "look at the readme")  # the transcriber catches up after the pause
+        await d.run(QUIET, 300)
+        assert "end" in d.engine.kinds()
+        assert d.talk.transcriber.frames > 30  # it heard the turn
+
+    run(go())
+
+
+def test_live_words_keep_listening_mid_sentence():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.run(LOUD, 600)
+        await live(d, "look at the readme and")
+        await d.run(QUIET, 400)
+        await live(d, "look at the readme and then")
+        await d.run(QUIET, 1000)
+        assert "end" not in d.engine.kinds()  # longer than the 1.2 s no-words rule
+
+    run(go())
+
+
+def test_yeah_over_the_assistant_lets_it_go_on():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.assistant_says()
+        await d.run(LOUD, 300)
+        await live(d, "yeah")
+        await d.run(LOUD, 500)  # a long "yeah, okay"
+        await live(d, "yeah okay")
+        await d.run(QUIET, 300)
+        assert d.speaker.log == ["pause", "resume"]
+        assert "start" not in d.engine.kinds()
+
+    run(go())
+
+
+def test_stop_over_the_assistant_interrupts_at_once():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.assistant_says()
+        await d.run(LOUD, 260)
+        await d.run(QUIET, 100)
+        await live(d, "stop")
+        assert d.engine.kinds()[0] == "start"
+        assert "clear" in d.speaker.log
+        assert any("interrupted: stop" in line for line in d.lines)
+
+    run(go())
+
+
+def test_a_sound_without_words_resumes_after_waiting_for_them():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.assistant_says()
+        await d.run(LOUD, 300)
+        await d.run(QUIET, 500)
+        assert d.speaker.paused  # still waiting for words
+        await d.run(QUIET, 500)
+        assert not d.speaker.paused
+        assert "start" not in d.engine.kinds()
+
+    run(go())
+
+
+def test_words_from_before_do_not_count_again():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.user_says("x")  # a first turn; the transcriber keeps its text
+        await live(d, "look at the read me.")
+        await d.assistant_says()
+        d.engine.calls.clear()
+        await d.run(LOUD, 300)  # the user speaks over the reply
+        await live(d, "look at the README.")  # still the old words: no interruption
+        assert "start" not in d.engine.kinds()
+        await live(d, "Look at the readme. Then")
+        assert d.talk._live_text() == "Then"
+        await live(d, "look at the readme. Then tell me what")
+        assert d.engine.kinds()[0] == "start"
+        assert any("interrupted: Then tell me what" in line for line in d.lines)
+
+    run(go())
+
+
+def test_after_compares_words_loosely():
+    from voice_addon.conversation import _after
+
+    assert (
+        _after("I want you to look at the README. Then", "I want you to look at the read me.")
+        == "Then"
+    )
+    assert _after("look at the readme", "look at the readme and") == ""
+    assert _after("something else", "look at") == "something else"
+    assert _after("hello there", "") == "hello there"
+    assert _after("look at the read me. Then", "look at the README.") == "Then"
+
+
+def test_a_dead_transcriber_falls_back_to_pauses():
+    async def go():
+        t = FakeTranscriber()
+        d = await Driver(transcriber=t).start()
+        t.alive = False
+        await d.run(LOUD, 600)
+        await d.run(QUIET, 1500)
+        assert "end" in d.engine.kinds()
+        assert d.talk.transcriber is None
 
     run(go())

@@ -150,11 +150,25 @@ after the call ends, because the harness has its own memory.
   frames. VAD (`vad.py`): energy with an adaptive floor, no dependencies.
 - Tried with a real key on 2026-12-18, a recorded question instead of the microphone:
   Gemini heard it and answered. The Live API needs `api_version="v1beta"`.
-- **Gemini sends the input transcript only after `activity_end`**, not while the user
-  speaks (checked 2026-12-18; no interim transcripts came). So "sounds finished" cannot
-  work on Gemini's transcript, and turns end on the 1.2 s no-words rule. Next step: a
-  streaming transcriber of our own beside it (for example a second Live session with
-  `gemini-transcribe-live-1`), feeding `TurnTaker.transcript`.
+- **Gemini sends the input transcript only after `activity_end`**, so turn-taking gets
+  its words from a **live transcriber** beside it (`Transcriber` in `voice.py`,
+  `GeminiTranscriber` with `gemini-transcribe-live-1`, on by default, `--transcriber
+  none` turns it off). Measured 2026-12-18: it sends the whole text so far about every
+  250 ms, 0.3 to 0.5 s behind the voice. A short question now ends about 0.9 s after
+  the voice stops, against 1.6 s on the no-words rule.
+  - Words only count as finished when the transcript was updated at least 250 ms after
+    the pause began (`TurnConfig.fresh_ms`), because a stale one can look finished.
+  - The transcriber does not split at our turns; its text keeps growing. On every new
+    turn or barge-in the words it already had are cut off (`_after`, which allows
+    "read me" and "README" to match).
+  - Over the assistant, words decide (`interruption()` in `turn_taking.py`): a stop word
+    ("stop", "wait", "no"…) or 3 or more words that are not all backchannel interrupt;
+    "yeah", "mm-hm" and the like let it go on. After a short sound it waits 700 ms for
+    the words, then resumes. Without a transcriber the 600 ms rule stays.
+  - If the transcriber dies, turns fall back to pauses alone.
+  - Known limit: the transcriber drops a trailing "and" before a pause ("look at the
+    readme, and …" came out as "look at the readme."), so such a pause can end the
+    turn. Open: treat a quick continuation as part of the same turn.
 - Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
 
 ### Harness connector on ACP (checked against the spec, 2026-12-18)

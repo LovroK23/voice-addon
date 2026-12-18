@@ -31,6 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--text", action="store_true", help="type instead of talking")
     parser.add_argument("--cwd", default=None, help="folder the agent works in (default: here)")
     parser.add_argument("--model", default=None, help="voice model (default: gemini-4-live)")
+    parser.add_argument(
+        "--transcriber",
+        default=None,
+        help="live transcription model for turn-taking (default: gemini-transcribe-live-1; "
+        "none turns it off)",
+    )
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
     parser.add_argument("--input-device", default=None, help="microphone (name or number)")
@@ -96,7 +102,7 @@ def _device(value: str | None):
 async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str) -> int:
     from voice_addon.audio_io import Microphone, Speaker, hum
     from voice_addon.conversation import Conversation
-    from voice_addon.gemini import DEFAULT_MODEL, GeminiLive
+    from voice_addon.gemini import DEFAULT_MODEL, DEFAULT_TRANSCRIBER, GeminiLive, GeminiTranscriber
 
     engine = GeminiLive(
         model=args.model or DEFAULT_MODEL,
@@ -104,6 +110,9 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         language=args.language,
         api_key=api_key,
     )
+    transcriber = None
+    if (args.transcriber or "").lower() != "none":
+        transcriber = GeminiTranscriber(args.transcriber or DEFAULT_TRANSCRIBER, api_key=api_key)
     harness = AcpHarness(command, cwd=args.cwd)
     speaker = Speaker(engine.output_rate, device=_device(args.output_device))
     talk = Conversation(
@@ -112,6 +121,7 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         speaker,
         log=lambda line: print(safe(line)),
         backchannel_sound=hum(engine.output_rate),
+        transcriber=transcriber,
     )
     frames: asyncio.Queue[bytes] = asyncio.Queue()
     mic = Microphone(engine.input_rate, frames.put_nowait, device=_device(args.input_device))
@@ -146,6 +156,8 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         if ticking is not None:
             ticking.cancel()
         await engine.close()
+        if transcriber is not None:
+            await transcriber.close()
         await harness.close()
 
 
