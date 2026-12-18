@@ -18,7 +18,6 @@ gemini = [
     "google-genai>=1.50",
 ]
 audio = [
-    "numpy>=1.26",
     "sounddevice>=0.5",
 ]
 
