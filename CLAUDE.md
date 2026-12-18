@@ -129,6 +129,12 @@ after the call ends, because the harness has its own memory.
   when the line is quiet, questions first.
 - **Permission answers come from the user's own words**, the transcript of the first
   turn after the question was put to them, never from text the voice model writes.
+  Only one question is out with the user at a time, and one thing the user says
+  answers one question, once.
+- **Agent text is data.** Results and questions from the harness go to the voice model
+  inside `<task-output>` with brackets and tags removed. `start_task`, `change_task`
+  and `cancel_task` only run when the user spoke after the last note, so a result
+  cannot start work by itself.
 - **Interruptions, first version:** speech of 200 ms while it talks pauses playback,
   600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter
   resumes. The user must be twice as loud as usual while it talks, because there is no
