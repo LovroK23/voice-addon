@@ -222,7 +222,7 @@ def test_answer_goes_only_to_the_open_question():
     run(go())
 
 
-def test_load_env_reads_keys_and_keeps_existing(tmp_path, monkeypatch):
+def test_load_env_reads_only_the_keys(tmp_path, monkeypatch):
     from voice_addon.cli import load_env
 
     env = tmp_path / ".env"
@@ -231,12 +231,11 @@ def test_load_env_reads_keys_and_keeps_existing(tmp_path, monkeypatch):
         "NODE_OPTIONS=--require=evil.js\nPATH=/tmp\n"
     )
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setenv("GOOGLE_API_KEY", "old")
     monkeypatch.delenv("NODE_OPTIONS", raising=False)
     path_before = os.environ["PATH"]
-    load_env(str(env))
+    found = load_env(str(env))
 
-    assert os.environ["GEMINI_API_KEY"] == "one"
-    assert os.environ["GOOGLE_API_KEY"] == "old"  # already set: kept
-    assert "NODE_OPTIONS" not in os.environ  # only the API keys are read
+    assert found == {"GEMINI_API_KEY": "one", "GOOGLE_API_KEY": "keep"}  # only the keys
+    assert "GEMINI_API_KEY" not in os.environ  # not handed to the agent subprocess
+    assert "NODE_OPTIONS" not in os.environ
     assert os.environ["PATH"] == path_before

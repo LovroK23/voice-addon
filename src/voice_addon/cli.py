@@ -48,12 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     command = shlex.split(args.agent)
     if args.text:
         return asyncio.run(_text_loop(command))
-    load_env()
-    if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+    keys = {**load_env(), **{k: os.environ[k] for k in ENV_KEYS if os.environ.get(k)}}
+    api_key = keys.get("GEMINI_API_KEY") or keys.get("GOOGLE_API_KEY")
+    if not api_key:
         print("Set GEMINI_API_KEY (in .env or the shell) to talk, or use --text.", file=sys.stderr)
         return 1
     with contextlib.suppress(KeyboardInterrupt):
-        return asyncio.run(_voice_loop(command, args))
+        return asyncio.run(_voice_loop(command, args, api_key))
     return 0
 
 
@@ -62,33 +63,44 @@ def main(argv: list[str] | None = None) -> int:
 ENV_KEYS = frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY"})
 
 
-def load_env(path: str = ".env") -> None:
-    """Read the API key from a .env file. Variables already set are kept."""
+def load_env(path: str = ".env") -> dict[str, str]:
+    """Read the API keys from a .env file.
+
+    They are returned, not put into the environment, so the agent subprocess does
+    not inherit them.
+    """
+    found: dict[str, str] = {}
     try:
         with open(path, encoding="utf-8") as file:
             lines = file.read().splitlines()
     except OSError:
-        return
+        return found
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
         key, value = key.strip().removeprefix("export ").strip(), value.strip().strip("\"'")
-        if key in ENV_KEYS and value and key not in os.environ:
-            os.environ[key] = value
+        if key in ENV_KEYS and value:
+            found[key] = value
+    return found
 
 
 def _device(value: str | None):
     return int(value) if value and value.isdigit() else value
 
 
-async def _voice_loop(command: list[str], args: argparse.Namespace) -> int:
+async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str) -> int:
     from voice_addon.audio_io import Microphone, Speaker, hum
     from voice_addon.conversation import Conversation
     from voice_addon.gemini import DEFAULT_MODEL, GeminiLive
 
-    engine = GeminiLive(model=args.model or DEFAULT_MODEL, voice=args.voice, language=args.language)
+    engine = GeminiLive(
+        model=args.model or DEFAULT_MODEL,
+        voice=args.voice,
+        language=args.language,
+        api_key=api_key,
+    )
     harness = AcpHarness(command)
     speaker = Speaker(engine.output_rate, device=_device(args.output_device))
     talk = Conversation(
