@@ -48,12 +48,30 @@ def main(argv: list[str] | None = None) -> int:
     command = shlex.split(args.agent)
     if args.text:
         return asyncio.run(_text_loop(command))
+    load_env()
     if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
-        print("Set GEMINI_API_KEY to talk, or use --text to type.", file=sys.stderr)
+        print("Set GEMINI_API_KEY (in .env or the shell) to talk, or use --text.", file=sys.stderr)
         return 1
     with contextlib.suppress(KeyboardInterrupt):
         return asyncio.run(_voice_loop(command, args))
     return 0
+
+
+def load_env(path: str = ".env") -> None:
+    """Read KEY=value lines from a .env file. Variables already set are kept."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            lines = file.read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip().removeprefix("export ").strip(), value.strip().strip("\"'")
+        if key and value and key not in os.environ:
+            os.environ[key] = value
 
 
 def _device(value: str | None):

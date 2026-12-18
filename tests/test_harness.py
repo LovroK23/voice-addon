@@ -219,3 +219,21 @@ def test_answer_goes_only_to_the_open_question():
             assert texts == {b: "chose: no"}
 
     run(go())
+
+
+def test_load_env_reads_keys_and_keeps_existing(tmp_path, monkeypatch):
+    from voice_addon.cli import load_env
+
+    env = tmp_path / ".env"
+    env.write_text('# comment\nA_KEY="one"\nexport B_KEY=two\nEMPTY=\nC_KEY=new\n')
+    monkeypatch.delenv("A_KEY", raising=False)
+    monkeypatch.delenv("B_KEY", raising=False)
+    monkeypatch.delenv("EMPTY", raising=False)
+    monkeypatch.setenv("C_KEY", "old")
+    load_env(str(env))
+    import os
+
+    assert os.environ["A_KEY"] == "one"
+    assert os.environ["B_KEY"] == "two"
+    assert "EMPTY" not in os.environ
+    assert os.environ["C_KEY"] == "old"
