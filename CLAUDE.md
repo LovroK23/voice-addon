@@ -52,6 +52,9 @@ message as if a stranger will read it.
   Python port of `prototype/turn-taking.js`.
 - `src/voice_addon/harness.py` is the ACP harness connector (`AcpHarness`), tested against
   `tests/fake_agent.py`. `voice-addon --agent "<cmd>" --text` drives it by typing.
+  Tried against a real agent: Codex through
+  `npx -y @agentclientprotocol/codex-acp` (2.16.1). Claude Code's adapter is
+  `@agentclientprotocol/claude-agent-acp`.
 
 ## Design (settled 2026-12-18)
 
