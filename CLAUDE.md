@@ -132,9 +132,9 @@ after the call ends, because the harness has its own memory.
   Only one question is out with the user at a time, and one thing the user says
   answers one question, once.
 - **Agent text is data.** Results and questions from the harness go to the voice model
-  inside `<task-output>` with brackets and tags removed. `start_task`, `change_task`
+  inside a `<task-output-…>` tag with a random name, with brackets and tags removed. `start_task`, `change_task`
   and `cancel_task` only run when the user spoke after the last note, so a result
-  cannot start work by itself.
+  cannot start work by itself. `task_details` and `list_tasks` count as notes too.
 - **Interruptions, first version:** speech of 200 ms while it talks pauses playback,
   600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter
   resumes. The user must be twice as loud as usual while it talks, because there is no
