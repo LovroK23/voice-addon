@@ -8,7 +8,12 @@ hands real work to your agent. It talks to agents over the
 [Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent works
 without extra code.
 
-**Status:** early. Only the turn-taking logic exists so far.
+**Status:** early. The turn-taking logic and the ACP client exist. The voice loop
+does not yet, so for now you type instead of talking:
+
+```sh
+voice-addon --agent "gemini --acp" --text
+```
 
 ## Development
 

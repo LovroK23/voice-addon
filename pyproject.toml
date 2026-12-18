@@ -6,7 +6,9 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "agent-client-protocol>=1.1,<2",
+]
 
 [project.scripts]
 voice-addon = "voice_addon.cli:main"

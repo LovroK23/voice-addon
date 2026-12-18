@@ -1,0 +1,306 @@
+"""Harness connector over ACP (Agent Client Protocol).
+
+voice-addon starts any ACP agent as a subprocess and gives each task its own session.
+
+    harness = AcpHarness(["gemini", "--acp"], on_event=print)
+    await harness.start()
+    task_id = await harness.submit("summarise the open pull requests")
+    ...
+    await harness.close()
+
+Events passed to ``on_event``, each a dict with ``type`` and ``task``:
+
+- ``progress``: the agent started a step (``text``). The voice layer keeps these
+  quiet for now.
+- ``question``: the agent needs the user (``text``, ``options``). Call ``answer()``.
+- ``result``: the task finished (``text``, ``stop_reason``).
+- ``failed``: the task broke (``error``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from acp import PROTOCOL_VERSION, Client, RequestError, connect_to_agent
+from acp.schema import (
+    AgentMessageChunk,
+    AllowedOutcome,
+    ClientCapabilities,
+    DeniedOutcome,
+    Implementation,
+    PermissionOption,
+    RequestPermissionResponse,
+    TextContentBlock,
+    ToolCallStart,
+    ToolCallUpdate,
+)
+
+from voice_addon import __version__
+
+Event = dict[str, Any]
+Status = Literal["running", "needs_you", "done", "failed", "called_off"]
+
+
+@dataclass
+class Task:
+    id: str
+    name: str
+    status: Status = "running"
+    text: str = ""
+    stop_reason: str | None = None
+    _runner: asyncio.Task | None = field(default=None, repr=False)
+    _question: asyncio.Future | None = field(default=None, repr=False)
+    _options: list[PermissionOption] = field(default_factory=list, repr=False)
+
+
+_YES = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|allow|go ahead|do it|fine)\b", re.IGNORECASE)
+_NO = re.compile(r"\b(no|nope|don't|do not|deny|reject|stop|cancel)\b", re.IGNORECASE)
+
+
+def pick_option(reply: str, options: Sequence[PermissionOption]) -> str | None:
+    """Match a spoken reply to one of the agent's permission options."""
+    text = reply.strip().lower()
+    negative = bool(_NO.search(text))
+    for option in options:
+        # "don't allow" names the Allow option but means the opposite.
+        if negative and option.kind.startswith("allow"):
+            continue
+        if option.name.lower() in text or option.option_id.lower() == text:
+            return option.option_id
+    # "no" first, so "no, don't do it" is not read as a yes.
+    wanted = ("reject_once", "reject_always") if negative else None
+    if wanted is None and _YES.search(text):
+        wanted = ("allow_once", "allow_always")
+    if wanted:
+        for kind in wanted:
+            for option in options:
+                if option.kind == kind:
+                    return option.option_id
+    return None
+
+
+class AcpHarness:
+    def __init__(
+        self,
+        command: Sequence[str],
+        on_event: Callable[[Event], Any] = lambda event: None,
+        cwd: str | None = None,
+    ) -> None:
+        if not command:
+            raise ValueError("command must name the agent program")
+        self.command = list(command)
+        self.cwd = cwd or os.getcwd()
+        self.on_event = on_event
+        self._tasks: dict[str, Task] = {}
+        self._proc: asyncio.subprocess.Process | None = None
+        self._conn = None
+
+    # ---------- lifecycle ----------
+
+    async def start(self) -> None:
+        self._proc = await asyncio.create_subprocess_exec(
+            *self.command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            cwd=self.cwd,
+        )
+        self._conn = connect_to_agent(_Client(self), self._proc.stdin, self._proc.stdout)
+        await self._conn.initialize(
+            protocol_version=PROTOCOL_VERSION,
+            client_capabilities=ClientCapabilities(),
+            client_info=Implementation(
+                name="voice-addon", title="voice-addon", version=__version__
+            ),
+        )
+
+    async def close(self) -> None:
+        for task in self._tasks.values():
+            if task._runner and not task._runner.done():
+                task._runner.cancel()
+        if self._conn is not None:
+            with contextlib.suppress(Exception):
+                await self._conn.close()
+        if self._proc and self._proc.returncode is None:
+            self._proc.terminate()
+            with contextlib.suppress(ProcessLookupError):
+                await self._proc.wait()
+
+    # ---------- the connector ----------
+
+    async def submit(self, task: str, name: str | None = None) -> str:
+        """Start a task in a new session. Returns the task id."""
+        session = await self._conn.new_session(cwd=self.cwd, mcp_servers=[])
+        item = Task(id=session.session_id, name=name or _short_name(task))
+        self._tasks[item.id] = item
+        item._runner = asyncio.create_task(self._run(item, task))
+        return item.id
+
+    async def steer(self, task_id: str, words: str) -> None:
+        """Add to or correct a running task: cancel the turn, then prompt again."""
+        item = self._task(task_id)
+        if item._runner and not item._runner.done():
+            await self._conn.cancel(session_id=task_id)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await item._runner
+        item.status = "running"
+        item.text = ""
+        item._runner = asyncio.create_task(self._run(item, words))
+
+    async def cancel(self, task_id: str) -> None:
+        item = self._task(task_id)
+        if item._question and not item._question.done():
+            item._question.set_result(None)
+        await self._conn.cancel(session_id=task_id)
+        item.status = "called_off"
+
+    async def answer(self, task_id: str, reply: str) -> bool:
+        """Answer the task's open question. False if the reply matched no option."""
+        item = self._task(task_id)
+        if item._question is None or item._question.done():
+            raise ValueError(f"task {task_id} has no open question")
+        option_id = pick_option(reply, item._options)
+        if option_id is None:
+            return False
+        item._question.set_result(option_id)
+        return True
+
+    def tasks(self) -> list[Task]:
+        return list(self._tasks.values())
+
+    async def wait(self, task_id: str) -> Task:
+        item = self._task(task_id)
+        if item._runner:
+            with contextlib.suppress(asyncio.CancelledError):
+                await item._runner
+        return item
+
+    # ---------- internals ----------
+
+    def _task(self, task_id: str) -> Task:
+        try:
+            return self._tasks[task_id]
+        except KeyError:
+            raise KeyError(f"no task {task_id}") from None
+
+    async def _run(self, item: Task, words: str) -> None:
+        try:
+            response = await self._conn.prompt(
+                session_id=item.id, prompt=[TextContentBlock(type="text", text=words)]
+            )
+        except Exception as exc:  # noqa: BLE001 - the agent broke or the pipe closed
+            if item.status != "called_off":
+                item.status = "failed"
+                self._emit({"type": "failed", "task": item.id, "error": str(exc)})
+            return
+        item.stop_reason = response.stop_reason
+        if item.status == "called_off" or response.stop_reason == "cancelled":
+            return
+        item.status = "done"
+        self._emit(
+            {
+                "type": "result",
+                "task": item.id,
+                "text": item.text.strip(),
+                "stop_reason": response.stop_reason,
+            }
+        )
+
+    async def _on_update(self, session_id: str, update: Any) -> None:
+        item = self._tasks.get(session_id)
+        if item is None:
+            return
+        if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
+            item.text += update.content.text
+        elif isinstance(update, ToolCallStart):
+            self._emit({"type": "progress", "task": item.id, "text": update.title})
+
+    async def _on_permission(
+        self, session_id: str, tool_call: ToolCallUpdate, options: list[PermissionOption]
+    ) -> RequestPermissionResponse:
+        item = self._tasks.get(session_id)
+        if item is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        item._options = list(options)
+        item._question = asyncio.get_running_loop().create_future()
+        item.status = "needs_you"
+        self._emit(
+            {
+                "type": "question",
+                "task": item.id,
+                "text": tool_call.title or "The agent needs your permission.",
+                "options": [o.name for o in options],
+            }
+        )
+        option_id = await item._question
+        item._question = None
+        if item.status == "needs_you":
+            item.status = "running"
+        if option_id is None:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        return RequestPermissionResponse(
+            outcome=AllowedOutcome(outcome="selected", option_id=option_id)
+        )
+
+    def _emit(self, event: Event) -> None:
+        result = self.on_event(event)
+        if asyncio.iscoroutine(result):
+            asyncio.ensure_future(result)
+
+
+def _short_name(task: str, words: int = 6) -> str:
+    parts = task.split()
+    name = " ".join(parts[:words])
+    return name + ("…" if len(parts) > words else "")
+
+
+class _Client(Client):
+    """The ACP client side: what the agent may call on us."""
+
+    def __init__(self, harness: AcpHarness) -> None:
+        self._harness = harness
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        await self._harness._on_update(session_id, update)
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: ToolCallUpdate,
+        options: list[PermissionOption],
+        **kwargs: Any,
+    ) -> RequestPermissionResponse:
+        return await self._harness._on_permission(session_id, tool_call, options)
+
+    # We advertise no file system or terminal capability, so agents use their own.
+    async def write_text_file(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("fs/write_text_file")
+
+    async def read_text_file(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("fs/read_text_file")
+
+    async def create_terminal(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("terminal/create")
+
+    async def terminal_output(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("terminal/output")
+
+    async def release_terminal(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("terminal/release")
+
+    async def wait_for_terminal_exit(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("terminal/wait_for_exit")
+
+    async def kill_terminal(self, *args: Any, **kwargs: Any) -> Any:
+        raise RequestError.method_not_found("terminal/kill")
+
+    async def ext_method(self, method: str, params: dict) -> dict:
+        raise RequestError.method_not_found(method)
+
+    async def ext_notification(self, method: str, params: dict) -> None:
+        return None

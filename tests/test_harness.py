@@ -1,0 +1,147 @@
+import asyncio
+import sys
+from pathlib import Path
+
+from acp.schema import PermissionOption
+
+from voice_addon.harness import AcpHarness, pick_option
+
+FAKE_AGENT = [sys.executable, str(Path(__file__).with_name("fake_agent.py"))]
+
+
+def run(coro):
+    return asyncio.run(asyncio.wait_for(coro, timeout=15))
+
+
+async def until(predicate, timeout=5.0):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not predicate():
+        if loop.time() > end:
+            raise TimeoutError("condition not met")
+        await asyncio.sleep(0.02)
+
+
+class Harness:
+    """Start the fake agent, collect events, always close."""
+
+    def __init__(self):
+        self.events = []
+        self.h = AcpHarness(FAKE_AGENT, on_event=self.events.append)
+
+    async def __aenter__(self):
+        await self.h.start()
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.h.close()
+
+    def of(self, kind):
+        return [e for e in self.events if e["type"] == kind]
+
+
+def test_submit_returns_result():
+    async def go():
+        async with Harness() as t:
+            task = await t.h.submit("summarise the notes")
+            await t.h.wait(task)
+            [result] = t.of("result")
+            assert result["task"] == task
+            assert result["text"] == "done: summarise the notes"
+            assert t.h.tasks()[0].status == "done"
+
+    run(go())
+
+
+def test_several_tasks_run_in_their_own_sessions():
+    async def go():
+        async with Harness() as t:
+            a = await t.h.submit("first")
+            b = await t.h.submit("second")
+            assert a != b
+            await t.h.wait(a)
+            await t.h.wait(b)
+            texts = {e["task"]: e["text"] for e in t.of("result")}
+            assert texts == {a: "done: first", b: "done: second"}
+
+    run(go())
+
+
+def test_question_is_asked_and_answer_goes_back():
+    async def go():
+        async with Harness() as t:
+            task = await t.h.submit("ask before deleting")
+            await until(lambda: t.of("question"))
+            [question] = t.of("question")
+            assert question["text"] == "Delete the old branch?"
+            assert question["options"] == ["Allow", "Reject"]
+            assert t.h.tasks()[0].status == "needs_you"
+            assert await t.h.answer(task, "yeah go ahead")
+            await t.h.wait(task)
+            assert t.of("result")[0]["text"] == "chose: yes"
+
+    run(go())
+
+
+def test_unclear_answer_is_not_taken():
+    async def go():
+        async with Harness() as t:
+            task = await t.h.submit("ask something")
+            await until(lambda: t.of("question"))
+            assert not await t.h.answer(task, "hmm, what was that")
+            assert await t.h.answer(task, "no, don't")
+            await t.h.wait(task)
+            assert t.of("result")[0]["text"] == "chose: no"
+
+    run(go())
+
+
+def test_cancel_calls_off_without_a_result():
+    async def go():
+        async with Harness() as t:
+            task = await t.h.submit("slow job")
+            await until(lambda: t.of("progress"))
+            assert t.of("progress")[0]["text"] == "Working slowly"
+            await t.h.cancel(task)
+            await t.h.wait(task)
+            assert t.h.tasks()[0].status == "called_off"
+            assert t.of("result") == []
+
+    run(go())
+
+
+def test_steer_cancels_the_turn_and_prompts_again():
+    async def go():
+        async with Harness() as t:
+            task = await t.h.submit("slow job")
+            await until(lambda: t.of("progress"))
+            await t.h.steer(task, "make it short")
+            await t.h.wait(task)
+            [result] = t.of("result")
+            assert result["text"] == "done: make it short"
+
+    run(go())
+
+
+def test_agent_error_marks_task_failed():
+    async def go():
+        async with Harness() as t:
+            task = await t.h.submit("boom")
+            await t.h.wait(task)
+            assert t.h.tasks()[0].status == "failed"
+            assert t.of("failed")[0]["task"] == task
+
+    run(go())
+
+
+def test_pick_option():
+    options = [
+        PermissionOption(option_id="a1", name="Allow once", kind="allow_once"),
+        PermissionOption(option_id="a2", name="Always allow", kind="allow_always"),
+        PermissionOption(option_id="r1", name="Reject", kind="reject_once"),
+    ]
+    assert pick_option("sure", options) == "a1"
+    assert pick_option("always allow", options) == "a2"
+    assert pick_option("no, don't do it", options) == "r1"
+    assert pick_option("don't allow it", options) == "r1"
+    assert pick_option("what?", options) is None

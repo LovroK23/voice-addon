@@ -50,6 +50,8 @@ message as if a stranger will read it.
 - `uv sync` sets up `.venv`, `uv run pytest` runs the tests, `uv run ruff check .` lints.
 - Layout: `src/voice_addon/` (package), `tests/`. `src/voice_addon/turn_taking.py` is the
   Python port of `prototype/turn-taking.js`.
+- `src/voice_addon/harness.py` is the ACP harness connector (`AcpHarness`), tested against
+  `tests/fake_agent.py`. `voice-addon --agent "<cmd>" --text` drives it by typing.
 
 ## Design (settled 2026-12-18)
 

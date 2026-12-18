@@ -29,51 +29,64 @@ def test_sounds_finished_thought_in_progress():
 
 
 def test_finished_sentence_short_pause_ends_turn_quickly():
-    events = run([
-        ("speech", 0),
-        ("transcript", "draw the initial flow"),
-        ("silence", 1000),
-        ("tick", 1400),
-        ("tick", 1500),
-    ])
+    events = run(
+        [
+            ("speech", 0),
+            ("transcript", "draw the initial flow"),
+            ("silence", 1000),
+            ("tick", 1400),
+            ("tick", 1500),
+        ]
+    )
     assert types(events) == ["speech_start", "pause_start", "end_of_turn"]
 
 
 def test_unfinished_sentence_short_pause_keeps_listening():
-    events = run([
-        ("speech", 0),
-        ("transcript", "I want you to"),
-        ("silence", 1000),
-        ("tick", 1500),
-        ("tick", 2000),
-    ])
+    events = run(
+        [
+            ("speech", 0),
+            ("transcript", "I want you to"),
+            ("silence", 1000),
+            ("tick", 1500),
+            ("tick", 2000),
+        ]
+    )
     assert types(events) == ["speech_start", "pause_start"]
 
 
 def test_unfinished_long_pause_says_mm_hm_once_then_they_go_on():
-    events = run([
-        ("speech", 0),
-        ("transcript", "I want you to"),
-        ("silence", 1000),
-        ("tick", 2500),
-        ("tick", 2700),
-        ("speech", 2900),
-        ("transcript", "I want you to draw it"),
-        ("silence", 4000),
-        ("tick", 4500),
-    ])
+    events = run(
+        [
+            ("speech", 0),
+            ("transcript", "I want you to"),
+            ("silence", 1000),
+            ("tick", 2500),
+            ("tick", 2700),
+            ("speech", 2900),
+            ("transcript", "I want you to draw it"),
+            ("silence", 4000),
+            ("tick", 4500),
+        ]
+    )
     assert types(events) == [
-        "speech_start", "pause_start", "backchannel", "resumed", "pause_start", "end_of_turn",
+        "speech_start",
+        "pause_start",
+        "backchannel",
+        "resumed",
+        "pause_start",
+        "end_of_turn",
     ]
 
 
 def test_any_pause_past_the_cap_ends_the_turn():
-    events = run([
-        ("speech", 0),
-        ("transcript", "and then the"),
-        ("silence", 1000),
-        ("tick", 4000),
-    ])
+    events = run(
+        [
+            ("speech", 0),
+            ("transcript", "and then the"),
+            ("silence", 1000),
+            ("tick", 4000),
+        ]
+    )
     end = events[-1]
     assert end["type"] == "end_of_turn"
     assert end["reason"] == "long_pause"
