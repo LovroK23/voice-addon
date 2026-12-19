@@ -30,11 +30,19 @@ message as if a stranger will read it.
 ### How we build
 
 - **An SDK, with a program on top** (changed 2026-12-19). A harness puts a voice on its
-  agent in a few lines: `VoiceAddon(agent_command, api_key=...).run()` (`addon.py`),
-  passing the key however it keeps its keys. The `voice-addon` command is a thin
-  wrapper around it that reads the key from the environment. The key variables are
-  taken out of the agent's environment unless `share_key_with_agent` (`--share-key`). Either way it owns the
-  microphone, the speaker and the voice engine, and talks to the agent over ACP.
+  agent in a few lines: `VoiceAddon(agent_command, provider=Gemini(api_key=...)).run()`
+  (`addon.py`), passing the key however it keeps its keys. The `voice-addon` command
+  is a thin wrapper around it that reads the key from the environment. The
+  provider's key variables are taken out of the agent's environment unless
+  `share_key_with_agent` (`--share-key`). Either way it owns the microphone, the
+  speaker and the voice engine, and talks to the agent over ACP.
+- **Universal on both sides: this is the main point of the project.** Any ACP agent
+  behind it, any voice provider in front. `pip install voice-addon` installs the core
+  only (ACP, audio, echo cancellation), never a provider; a provider is an extra
+  (`voice-addon[gemini]`) or a package of its own. No provider name, key variable or
+  default model goes into the SDK, the command or the core; they live in the
+  provider's adapter. Decided 2026-12-19, after 0.1.1 had made Gemini a dependency
+  and was stopped before release.
 - **Harnesses connect over ACP.** voice-addon is an
   [Agent Client Protocol](https://agentclientprotocol.com) client. Any ACP agent works
   without code from us: Gemini CLI natively, Claude Code and Codex through adapters.
@@ -42,7 +50,8 @@ message as if a stranger will read it.
   ACP does not fit. Do not write per-harness integrations.
 - **Python first.** Other languages come later.
 - **Keep the core provider-free.** The core never imports a provider SDK or a specific
-  harness. Those live in adapters behind the two connector interfaces (see below).
+  harness (`test_the_core_imports_no_provider_sdk` checks it). Those live in adapters
+  behind the connector interfaces (see below).
 - **Test all logic.** Write tests for every piece of logic and run them before calling
   anything done.
 - `prototype/` is local only and gitignored. It holds the planning page and the browser
@@ -75,9 +84,9 @@ message as if a stranger will read it.
   parses options and calls it (plus the `--text` loop). Tested with fakes in
   `tests/test_addon.py`.
 - `src/voice_addon/conversation.py` is the voice loop, tested with a fake engine,
-  speaker and clock in `tests/test_conversation.py`. Gemini, audio and echo
-  cancellation are normal dependencies since 0.1.1 (2026-12-19), so `pip install
-  voice-addon` is enough; the old extra names stay, empty, so older install lines work.
+  speaker and clock in `tests/test_conversation.py`. Audio and echo
+  cancellation are in the core since 0.2.0 (2026-12-19); the old `audio` and `aec`
+  extras stay, empty, so older install lines work. Gemini is the `gemini` extra.
 
 ## Design (settled 2026-12-18)
 
@@ -136,6 +145,15 @@ after the call ends, because the harness has its own memory.
 
 ### Connectors (built 2026-12-18)
 
+- **Voice provider** (`voice.py`, `Provider`; built 2026-12-19): one object per
+  provider with `name`, `key_variables`, `voice_id` and `engine()`, optionally
+  `transcriber()`, `backchannel(engine)` and a static `available()`. Its constructor
+  takes keyword options only (`api_key`, `model`, `voice`, `language`,
+  `transcriber`). `providers.py` finds providers by name through the
+  `voice_addon.providers` entry point group; Gemini registers there too, so a
+  provider from another package is found the same way. No name given: the only
+  installed one; none or several: a clear error. `--provider`, `--list-providers`.
+  Tested with a provider that is not Gemini (`tests/test_addon.py`).
 - **Voice engine** (`voice.py`, `VoiceEngine`): `connect`, `send_audio`,
   `start_user_turn` (also cuts off a reply), `end_user_turn`, `say(text)`,
   `deliver_result(call, result, when)`, `close`. Events: `audio`, `user_transcript`,
@@ -184,7 +202,7 @@ after the call ends, because the harness has its own memory.
   listening sound and that it lasts 0.2 to 1.5 s, trims and lowers it (`soften`, peak
   6000) and keeps it in `~/.cache/voice-addon/` per model and voice. If anything
   fails, a hum made in code is used. Checked 2026-12-19: 1.7 s the first time.
-- **First voice engine: Gemini Live** (`gemini.py`). Default model
+- **First voice provider: Gemini** (`gemini.py`, class `Gemini`, extra `gemini`). Default model
   `gemini-4-live` (GA, async tools; `gemini-live-1` is not open to every key). Its own activity detection is off, our
   turn-taking sends `activity_start`/`activity_end`. Input and output transcription
   on. Tools are `NON_BLOCKING`; results go back with `SILENT` or `WHEN_IDLE`. Notes
@@ -249,7 +267,9 @@ SDK before building on it.
 
 ### Releases
 
-0.1.0 is on PyPI since 2026-12-19 (`pip install voice-addon`). A release is published
+0.1.0 is on PyPI since 2026-12-19. It still had Gemini settings on `VoiceAddon`
+(`api_key`, `model`) and Gemini as an extra; 0.2.0 moves them into the provider. Never
+publish without the maintainer's go-ahead. A release is published
 by a GitHub release: `publish.yml` builds, tests and uploads it through trusted
 publishing (the `pypi` environment; no token). Still to do: a demo recording for the
 README. CI

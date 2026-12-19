@@ -1,10 +1,12 @@
 """The SDK: a voice for any ACP agent, in a few lines.
 
     from voice_addon import VoiceAddon
+    from voice_addon.gemini import Gemini
 
-    VoiceAddon("npx -y @agentclientprotocol/codex-acp", api_key=key).run()
+    VoiceAddon("npx -y @agentclientprotocol/codex-acp", provider=Gemini(api_key=key)).run()
 
-The harness passes the key however it keeps its keys. ``run`` blocks until the user
+The harness passes the key however it keeps its keys. Any voice provider works the
+same way (``voice.Provider``). ``run`` blocks until the user
 ends the call ("turn off this chat"), ``stop()`` is called, or Ctrl+C. In async code,
 ``await addon.run_async()`` instead.
 """
@@ -19,25 +21,24 @@ import shlex
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from voice_addon import providers
 from voice_addon.text import safe
-
-KEY_VARIABLES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+from voice_addon.voice import Provider
 
 
 class VoiceAddon:
     """Talk to an ACP agent: the microphone, the speaker, the voice model and the agent.
 
     - ``agent``: the command that starts the agent, as a string or a list.
-    - ``api_key``: the Gemini API key. Without it, ``GEMINI_API_KEY`` (or
-      ``GOOGLE_API_KEY``) from the environment. It is used for the voice only: those
-      variables are taken out of the agent's environment.
-    - ``share_key_with_agent``: leave them in, for an agent that uses the same key
+    - ``provider``: the voice, as a provider object such as ``Gemini(api_key=key)``,
+      or a provider's name (its key then comes from the environment). Without it, the
+      only installed provider is used.
+    - ``share_key_with_agent``: the provider's key variables are taken out of the
+      agent's environment; this leaves them in, for an agent that uses the same key
       itself (Gemini CLI with an API key).
     - ``agent_auth``: the login method the agent should use, by the id it offers
       over ACP, for example ``"gemini-api-key"`` for Gemini CLI.
     - ``cwd``: the folder the agent works in (default: the current folder).
-    - ``transcriber``: the live transcription model for turn-taking; ``None`` turns it
-      off (turns then end on pauses alone).
     - ``echo_cancel``: ``True``, ``False``, or ``None`` for "when echo cancellation is
       installed".
     - ``agent_log``: where the agent's own messages (its stderr) go, so they do not
@@ -51,12 +52,8 @@ class VoiceAddon:
         self,
         agent: str | Sequence[str],
         *,
-        api_key: str | None = None,
+        provider: Provider | str | None = None,
         cwd: str | None = None,
-        model: str | None = None,
-        voice: str | None = None,
-        language: str | None = None,
-        transcriber: str | None = "gemini-transcribe-live-1",
         echo_cancel: bool | None = None,
         input_device: int | str | None = None,
         output_device: int | str | None = None,
@@ -68,16 +65,10 @@ class VoiceAddon:
         self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
         if not self.command:
             raise ValueError("agent is empty: give the command that starts the ACP agent.")
-        self.api_key = api_key or next(
-            (os.environ[name] for name in KEY_VARIABLES if os.environ.get(name)), None
-        )
-        if not self.api_key:
-            raise ValueError("No API key: pass api_key, or set GEMINI_API_KEY.")
+        if provider is None or isinstance(provider, str):
+            provider = providers.make(provider)
+        self.provider = provider
         self.cwd = cwd
-        self.model = model
-        self.voice = voice
-        self.language = language
-        self.transcriber = transcriber
         self.echo_cancel = echo_cancel
         self.input_device = input_device
         self.output_device = output_device
@@ -93,7 +84,8 @@ class VoiceAddon:
         """The environment the agent starts with: ours, without the voice key."""
         if self.share_key_with_agent:
             return dict(os.environ)
-        return {k: v for k, v in os.environ.items() if k not in KEY_VARIABLES}
+        hidden = set(getattr(self.provider, "key_variables", ()))
+        return {k: v for k, v in os.environ.items() if k not in hidden}
 
     def agent_log_path(self) -> Path | None:
         """The log file, or None when the messages go to the terminal or nowhere."""
@@ -126,22 +118,15 @@ class VoiceAddon:
         from voice_addon import echo
         from voice_addon.audio_io import Microphone, Speaker
         from voice_addon.conversation import Conversation, ConversationConfig
-        from voice_addon.gemini import DEFAULT_MODEL, GeminiLive, GeminiTranscriber
         from voice_addon.harness import AcpHarness
 
         self._loop = asyncio.get_running_loop()
         self._stop = asyncio.Event()
         if self._stop_early:
             self._stop.set()
-        engine = GeminiLive(
-            model=self.model or DEFAULT_MODEL,
-            voice=self.voice,
-            language=self.language,
-            api_key=self.api_key,
-        )
-        transcriber = (
-            GeminiTranscriber(self.transcriber, api_key=self.api_key) if self.transcriber else None
-        )
+        engine = self.provider.engine()
+        make_transcriber = getattr(self.provider, "transcriber", None)
+        transcriber = make_transcriber() if callable(make_transcriber) else None
         canceller = None
         if self.echo_cancel or (self.echo_cancel is None and echo.available()):
             canceller = echo.EchoCanceller(engine.input_rate, engine.output_rate)
@@ -172,7 +157,7 @@ class VoiceAddon:
             speaker,
             config=config,
             log=self._log,
-            backchannel_sound=await _backchannel(engine),
+            backchannel_sound=await _backchannel(self.provider, engine),
             transcriber=transcriber,
         )
         frames: asyncio.Queue[bytes] = asyncio.Queue()
@@ -249,17 +234,23 @@ def _cache_dir() -> Path:
     return Path(base) / "voice-addon"
 
 
-async def _backchannel(engine) -> bytes:
+async def _backchannel(provider: Provider, engine) -> bytes:
     """The "mm-hm" in the model's own voice, made once and kept; a hum otherwise."""
     from voice_addon.audio_io import hum, soften
-    from voice_addon.gemini import make_backchannel
 
-    name = re.sub(r"[^\w.-]+", "_", f"mmhm-{engine.model}-{engine.voice or 'default'}")
+    make = getattr(provider, "backchannel", None)
+    if not callable(make):
+        return hum(engine.output_rate)
+    voice_id = getattr(provider, "voice_id", None) or provider.name
+    name = re.sub(r"[^\w.-]+", "_", f"mmhm-{voice_id}")
     path = _cache_dir() / f"{name}.pcm"
     with contextlib.suppress(OSError):
         if path.stat().st_size > 0:
             return path.read_bytes()
-    pcm = await make_backchannel(engine)
+    try:
+        pcm = await make(engine)
+    except Exception:  # noqa: BLE001 - a provider's failure costs only the sound
+        pcm = None
     if not pcm:
         return hum(engine.output_rate)
     sound = soften(pcm, engine.output_rate)

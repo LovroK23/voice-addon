@@ -1,10 +1,10 @@
 """Command line entry point.
 
-voice-addon --agent "gemini --acp"          talk (needs GEMINI_API_KEY)
-voice-addon --agent "gemini --acp" --text   type instead of talking
+voice-addon --agent "npx -y @agentclientprotocol/codex-acp"          talk
+voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --text   type instead
 
-A thin wrapper around the SDK (``voice_addon.VoiceAddon``). The key comes from the
-environment only.
+A thin wrapper around the SDK (``voice_addon.VoiceAddon``). The voice provider's key
+comes from the environment only (for Gemini, ``GEMINI_API_KEY``).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import asyncio
 import shlex
 import sys
 
-from voice_addon import __version__
+from voice_addon import __version__, providers
 from voice_addon.addon import VoiceAddon
 from voice_addon.harness import AcpHarness
 from voice_addon.text import safe, safe_block
@@ -28,14 +28,25 @@ def main(argv: list[str] | None = None) -> int:
         prog="voice-addon",
         description="Talk to any ACP agent with your voice.",
     )
-    parser.add_argument("--agent", help='command that starts the ACP agent, e.g. "gemini --acp"')
+    parser.add_argument(
+        "--agent",
+        help='command that starts the ACP agent, e.g. "npx -y @agentclientprotocol/codex-acp"',
+    )
+    parser.add_argument(
+        "--provider",
+        default=None,
+        help="voice provider, e.g. gemini (default: the only one installed)",
+    )
+    parser.add_argument(
+        "--list-providers", action="store_true", help="list voice providers and exit"
+    )
     parser.add_argument("--text", action="store_true", help="type instead of talking")
     parser.add_argument("--cwd", default=None, help="folder the agent works in (default: here)")
-    parser.add_argument("--model", default=None, help="voice model (default: gemini-4-live)")
+    parser.add_argument("--model", default=None, help="voice model (default: the provider's)")
     parser.add_argument(
         "--transcriber",
         default=None,
-        help="live transcription model for turn-taking (default: gemini-transcribe-live-1; "
+        help="live transcription model for turn-taking (default: the provider's; "
         "none turns it off)",
     )
     parser.add_argument(
@@ -48,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--share-key",
         action="store_true",
-        help="let the agent see GEMINI_API_KEY too (for an agent that uses the same key)",
+        help="let the agent see the voice provider's key too (for an agent that uses the same key)",
     )
     parser.add_argument(
         "--agent-log",
@@ -73,21 +84,24 @@ def main(argv: list[str] | None = None) -> int:
 
         print(sounddevice.query_devices())
         return 0
+    if args.list_providers:
+        for name in providers.names():
+            state = "installed" if providers.is_available(name) else "not installed"
+            print(f"{name} ({state})")
+        if not providers.available():
+            print(providers.NONE_INSTALLED)
+        return 0
     if not args.agent:
         parser.print_help()
         return 0
     command = shlex.split(args.agent)
     if args.text:
         return asyncio.run(_text_loop(command, args.cwd, args.agent_auth))
-    transcriber = args.transcriber or "gemini-transcribe-live-1"
     try:
         addon = VoiceAddon(
             command,
+            provider=providers.make(args.provider, **_provider_options(args)),
             cwd=args.cwd,
-            model=args.model,
-            voice=args.voice,
-            language=args.language,
-            transcriber=None if transcriber.lower() == "none" else transcriber,
             echo_cancel={"auto": None, "on": True, "off": False}[args.echo_cancel],
             input_device=_device(args.input_device),
             output_device=_device(args.output_device),
@@ -106,6 +120,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("Bye." if reason in ("ended by the user", "stopped") else f"Ended: {safe(reason)}")
     return 0 if reason in ("ended by the user", "stopped") else 1
+
+
+def _provider_options(args: argparse.Namespace) -> dict:
+    """The options given on the command line; the provider has defaults for the rest."""
+    options = {
+        name: getattr(args, name)
+        for name in ("model", "voice", "language")
+        if getattr(args, name) is not None
+    }
+    if args.transcriber is not None:
+        options["transcriber"] = None if args.transcriber.lower() == "none" else args.transcriber
+    return options
 
 
 def _agent_log(value: str | None) -> bool | str:

@@ -1,6 +1,7 @@
-"""Gemini Live as the voice engine.
+"""The Gemini provider: Gemini Live as the voice engine, and live transcription.
 
-Needs ``GEMINI_API_KEY``.
+Install with ``pip install "voice-addon[gemini]"``. ``Gemini`` is the provider object
+(``voice.Provider``); the key is passed in or read from ``GEMINI_API_KEY``.
 
 - Gemini's own activity detection is off. Our turn-taking sends
   ``activity_start`` / ``activity_end``, and ``activity_start`` cuts off a reply.
@@ -14,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
+import os
 import re
 from collections.abc import Callable
 from typing import Any
@@ -24,6 +27,59 @@ DEFAULT_TRANSCRIBER = "gemini-transcribe-live-1"
 DEFAULT_MODEL = "gemini-4-live"  # GA, async tools; gemini-live-1 is not open to every key
 
 _SCHEDULING = {"now": "INTERRUPT", "when_idle": "WHEN_IDLE", "silent": "SILENT"}
+
+
+class Gemini:
+    """The Gemini provider, registered as ``gemini``.
+
+    - ``api_key``: without it, ``GEMINI_API_KEY`` (or ``GOOGLE_API_KEY``).
+    - ``model``, ``voice``, ``language``: the Live model, its voice and language code.
+    - ``transcriber``: the live transcription model for turn-taking, ``None`` for none.
+    """
+
+    name = "gemini"
+    key_variables = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        voice: str | None = None,
+        language: str | None = None,
+        transcriber: str | None = DEFAULT_TRANSCRIBER,
+    ) -> None:
+        self.api_key = api_key or next(
+            (os.environ[name] for name in self.key_variables if os.environ.get(name)), None
+        )
+        if not self.api_key:
+            raise ValueError("No Gemini API key: pass api_key, or set GEMINI_API_KEY.")
+        self.model = model or DEFAULT_MODEL
+        self.voice = voice
+        self.language = language
+        self.transcriber_model = transcriber
+
+    @staticmethod
+    def available() -> bool:
+        try:
+            return importlib.util.find_spec("google.genai") is not None
+        except ImportError:
+            return False
+
+    @property
+    def voice_id(self) -> str:
+        return f"gemini-{self.model}-{self.voice or 'default'}"
+
+    def engine(self) -> GeminiLive:
+        return GeminiLive(self.model, self.voice, self.language, self.api_key)
+
+    def transcriber(self) -> GeminiTranscriber | None:
+        if not self.transcriber_model:
+            return None
+        return GeminiTranscriber(self.transcriber_model, api_key=self.api_key)
+
+    async def backchannel(self, engine: GeminiLive) -> bytes | None:
+        return await make_backchannel(engine)
 
 
 def _genai():

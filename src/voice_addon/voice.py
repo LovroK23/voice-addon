@@ -1,8 +1,13 @@
-"""The voice engine connector.
+"""The voice side's connectors: what a voice provider gives the core.
 
-A voice engine is the fast speech model the user talks to. Every engine adapter
-(Gemini Live first) implements ``VoiceEngine``, so the core never imports a
-provider SDK.
+A voice engine is the fast speech model the user talks to. Every provider adapter
+(Gemini first) turns its own API into these interfaces, so the core never imports a
+provider SDK:
+
+- ``VoiceEngine``: the voice model itself (required).
+- ``Transcriber``: live words while the user talks, for turn-taking (optional).
+- ``Provider``: one object that makes both and says which environment variables
+  hold its keys. ``voice_addon.providers`` finds providers by name.
 
 Events the engine reports through ``on_event``, each a dict with ``type``:
 
@@ -86,3 +91,26 @@ class Transcriber(Protocol):
     async def send_audio(self, pcm: bytes) -> None: ...
 
     async def close(self) -> None: ...
+
+
+class Provider(Protocol):
+    """One voice provider, everything provider-specific behind one object.
+
+    To add a provider, write a class with these members and register it under the
+    ``voice_addon.providers`` entry point group (see ``voice_addon.providers``). Its
+    constructor takes keyword arguments only, all optional: ``api_key``, ``model``,
+    ``voice``, ``language`` and ``transcriber`` (a model name, or ``None`` for none);
+    it may ignore those it has no use for, and raises ``ValueError`` when a key is
+    missing.
+
+    Optional members: ``transcriber()`` (without it, turns end on pauses alone),
+    ``backchannel(engine)`` (the "mm-hm" in the engine's own voice, 16-bit mono at
+    ``engine.output_rate``, or ``None``; without it, a hum made in code is used), and
+    a static ``available()`` that says whether its packages are installed.
+    """
+
+    name: str  # short and lowercase, as given to --provider
+    key_variables: tuple[str, ...]  # its key variables, kept out of the agent's environment
+    voice_id: str  # model and voice, so the "mm-hm" is kept per voice
+
+    def engine(self) -> VoiceEngine: ...

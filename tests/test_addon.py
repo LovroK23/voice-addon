@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 import voice_addon.addon as addon_module
-from voice_addon import VoiceAddon
+from voice_addon import VoiceAddon, providers
 
 made = {}
 
@@ -11,8 +11,7 @@ made = {}
 class FakeEngine:
     input_rate, output_rate = 16000, 24000
 
-    def __init__(self, model=None, voice=None, language=None, api_key=None):
-        self.model, self.voice, self.api_key = model, voice, api_key
+    def __init__(self):
         self.closed = False
         made["engine"] = self
 
@@ -39,8 +38,9 @@ class FakeEngine:
 
 
 class FakeTranscriber:
-    def __init__(self, model, api_key=None):
-        self.model, self.api_key = model, api_key
+    input_rate = 16000
+
+    def __init__(self):
         made["transcriber"] = self
 
     async def connect(self, on_text):
@@ -51,6 +51,23 @@ class FakeTranscriber:
 
     async def close(self):
         pass
+
+
+class FakeProvider:
+    """A voice provider that is not Gemini, to show the core needs nothing else."""
+
+    name = "fake"
+    key_variables = ("FAKE_VOICE_KEY",)
+    voice_id = "fake-voice"
+
+    def __init__(self, *, api_key=None, model=None, voice=None, language=None, transcriber="t"):
+        self.api_key, self.model, self.transcriber_model = api_key, model, transcriber
+
+    def engine(self):
+        return FakeEngine()
+
+    def transcriber(self):
+        return FakeTranscriber() if self.transcriber_model else None
 
 
 class FakeHarness:
@@ -87,34 +104,85 @@ class FakeDevice:
         pass
 
 
+class FakePoint:
+    def __init__(self, name, cls):
+        self.name, self.cls = name, cls
+
+    def load(self):
+        return self.cls
+
+
+def only_providers(monkeypatch, **classes):
+    """Make these the registered providers, as entry points would."""
+    points = {name: FakePoint(name, cls) for name, cls in classes.items()}
+    monkeypatch.setattr(providers, "_registered", lambda: points)
+
+
 @pytest.fixture
 def fakes(monkeypatch, tmp_path):
-    from voice_addon import audio_io, gemini, harness
+    from voice_addon import audio_io, harness
 
     made.clear()
-    monkeypatch.setattr(gemini, "GeminiLive", FakeEngine)
-    monkeypatch.setattr(gemini, "GeminiTranscriber", FakeTranscriber)
+    only_providers(monkeypatch, fake=FakeProvider)
     monkeypatch.setattr(harness, "AcpHarness", FakeHarness)
     monkeypatch.setattr(audio_io, "Microphone", FakeDevice)
     monkeypatch.setattr(audio_io, "Speaker", FakeDevice)
 
-    async def no_sound(engine):
+    async def no_sound(provider, engine):
         return b""
 
     monkeypatch.setattr(addon_module, "_backchannel", no_sound)
-    for name in addon_module.KEY_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
 
-def test_the_key_is_passed_or_read_from_the_environment(fakes, monkeypatch):
-    with pytest.raises(ValueError, match="API key"):
-        VoiceAddon("agent --acp")
-    monkeypatch.setenv("GEMINI_API_KEY", "from-env")
-    assert VoiceAddon("agent --acp").api_key == "from-env"
-    assert VoiceAddon("agent --acp", api_key="given").api_key == "given"
+def test_the_provider_is_given_named_or_the_only_one_installed(fakes, monkeypatch):
+    given = FakeProvider(api_key="k")
+    assert VoiceAddon("agent", provider=given).provider is given
+    assert isinstance(VoiceAddon("agent", provider="fake").provider, FakeProvider)
+    assert isinstance(VoiceAddon("agent").provider, FakeProvider)
     with pytest.raises(ValueError, match="agent"):
-        VoiceAddon("", api_key="k")
+        VoiceAddon("", provider=given)
+    with pytest.raises(ValueError, match="Unknown voice provider 'nope'"):
+        VoiceAddon("agent", provider="nope")
+
+
+def test_no_provider_or_several_need_a_word_from_the_user(monkeypatch):
+    only_providers(monkeypatch)
+    with pytest.raises(ValueError, match=r"voice-addon\[gemini\]"):
+        VoiceAddon("agent")
+    only_providers(monkeypatch, fake=FakeProvider, other=FakeProvider)
+    with pytest.raises(ValueError, match="Several voice providers"):
+        VoiceAddon("agent")
+    assert isinstance(VoiceAddon("agent", provider="other").provider, FakeProvider)
+
+
+def test_a_provider_without_its_packages_is_not_offered(monkeypatch):
+    class Missing(FakeProvider):
+        @staticmethod
+        def available():
+            return False
+
+    only_providers(monkeypatch, fake=FakeProvider, gemini=Missing)
+    assert providers.names() == ["fake", "gemini"]
+    assert providers.available() == ["fake"]
+    with pytest.raises(ValueError, match=r"not installed: pip install \"voice-addon\[gemini\]\""):
+        providers.make("gemini")
+
+
+def test_gemini_is_registered_and_takes_its_key(monkeypatch):
+    from voice_addon.gemini import DEFAULT_MODEL, Gemini
+
+    assert "gemini" in providers.names()
+    assert providers.load("gemini") is Gemini
+    for name in Gemini.key_variables:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError, match="Gemini API key"):
+        Gemini()
+    monkeypatch.setenv("GEMINI_API_KEY", "from-env")
+    assert Gemini().api_key == "from-env"
+    given = Gemini(api_key="given", model=None, transcriber=None)
+    assert given.api_key == "given" and given.model == DEFAULT_MODEL
+    assert given.transcriber() is None
 
 
 def test_run_wires_the_parts_and_stop_ends_it(fakes):
@@ -122,7 +190,7 @@ def test_run_wires_the_parts_and_stop_ends_it(fakes):
         lines = []
         addon = VoiceAddon(
             "npx -y some-acp-agent",
-            api_key="k",
+            provider=FakeProvider(api_key="k"),
             cwd="work",
             echo_cancel=False,
             on_log=lines.append,
@@ -130,7 +198,7 @@ def test_run_wires_the_parts_and_stop_ends_it(fakes):
         )
         running = asyncio.create_task(addon.run_async())
         await asyncio.sleep(0.05)
-        assert made["engine"].api_key == "k" and made["transcriber"].api_key == "k"
+        assert "engine" in made and "transcriber" in made
         assert made["harness"].command == ["npx", "-y", "some-acp-agent"]
         assert made["harness"].cwd == "work"
         assert made["harness"].auth_method == "gemini-api-key"
@@ -144,7 +212,9 @@ def test_run_wires_the_parts_and_stop_ends_it(fakes):
 
 def test_the_call_ends_when_the_voice_engine_closes(fakes):
     async def go():
-        addon = VoiceAddon(["agent"], api_key="k", transcriber=None, echo_cancel=False, on_log=None)
+        addon = VoiceAddon(
+            ["agent"], provider=FakeProvider(transcriber=None), echo_cancel=False, on_log=None
+        )
         running = asyncio.create_task(addon.run_async())
         await asyncio.sleep(0.05)
         assert "transcriber" not in made
@@ -155,23 +225,32 @@ def test_the_call_ends_when_the_voice_engine_closes(fakes):
 
 
 def test_the_agent_does_not_get_the_voice_key(fakes, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "secret")
-    monkeypatch.setenv("GOOGLE_API_KEY", "secret2")
+    monkeypatch.setenv("FAKE_VOICE_KEY", "secret")
     monkeypatch.setenv("OTHER", "kept")
     env = VoiceAddon("agent").agent_env()
-    assert "GEMINI_API_KEY" not in env and "GOOGLE_API_KEY" not in env
+    assert "FAKE_VOICE_KEY" not in env
     assert env["OTHER"] == "kept"
     shared = VoiceAddon("agent", share_key_with_agent=True).agent_env()
-    assert shared["GEMINI_API_KEY"] == "secret"
+    assert shared["FAKE_VOICE_KEY"] == "secret"
+
+
+def test_the_agent_does_not_get_the_gemini_key(monkeypatch):
+    from voice_addon.gemini import Gemini
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    monkeypatch.setenv("GOOGLE_API_KEY", "secret2")
+    env = VoiceAddon("agent", provider=Gemini()).agent_env()
+    assert "GEMINI_API_KEY" not in env and "GOOGLE_API_KEY" not in env
 
 
 def test_the_agent_process_really_starts_without_the_key(monkeypatch):
     import sys
 
+    from voice_addon.gemini import Gemini
     from voice_addon.harness import AcpHarness
 
     monkeypatch.setenv("GEMINI_API_KEY", "secret")
-    env = VoiceAddon("agent").agent_env()
+    env = VoiceAddon("agent", provider=Gemini()).agent_env()
 
     async def go():
         probe = "import os, sys; sys.stdout.write(os.environ.get('GEMINI_API_KEY', 'none'))"
@@ -188,7 +267,7 @@ def test_the_agent_process_really_starts_without_the_key(monkeypatch):
 def test_agent_messages_go_to_a_log_file(fakes, tmp_path):
     async def go():
         lines = []
-        addon = VoiceAddon("agent", api_key="k", echo_cancel=False, on_log=lines.append)
+        addon = VoiceAddon("agent", echo_cancel=False, on_log=lines.append)
         running = asyncio.create_task(addon.run_async())
         await asyncio.sleep(0.05)
         log = made["harness"].stderr
@@ -200,9 +279,9 @@ def test_agent_messages_go_to_a_log_file(fakes, tmp_path):
         assert any("agent.log" in line for line in lines)
 
     asyncio.run(go())
-    assert VoiceAddon("a", api_key="k", agent_log=False).agent_log_path() is None
-    assert VoiceAddon("a", api_key="k", agent_log="terminal").agent_log_path() is None
-    assert str(VoiceAddon("a", api_key="k", agent_log="x.log").agent_log_path()) == "x.log"
+    assert VoiceAddon("a", agent_log=False).agent_log_path() is None
+    assert VoiceAddon("a", agent_log="terminal").agent_log_path() is None
+    assert str(VoiceAddon("a", agent_log="x.log").agent_log_path()) == "x.log"
 
 
 def test_a_real_agent_writes_its_messages_to_the_file(tmp_path):
@@ -249,7 +328,7 @@ def test_the_agent_log_is_private(tmp_path):
 
 def test_agent_messages_can_go_to_the_terminal_or_nowhere(fakes):
     async def stderr_for(agent_log):
-        addon = VoiceAddon("a", api_key="k", echo_cancel=False, on_log=None, agent_log=agent_log)
+        addon = VoiceAddon("a", echo_cancel=False, on_log=None, agent_log=agent_log)
         running = asyncio.create_task(addon.run_async())
         await asyncio.sleep(0.05)
         addon.stop()
@@ -267,3 +346,56 @@ def test_the_agent_log_option():
     assert _agent_log("-") == "terminal"
     assert _agent_log("none") is False
     assert _agent_log("my.log") == "my.log"
+
+
+def test_the_command_line_passes_only_what_was_given():
+    import argparse
+
+    from voice_addon.cli import _provider_options
+
+    def opts(**given):
+        base = {"model": None, "voice": None, "language": None, "transcriber": None}
+        return _provider_options(argparse.Namespace(**{**base, **given}))
+
+    assert opts() == {}
+    assert opts(model="m", voice="v") == {"model": "m", "voice": "v"}
+    assert opts(transcriber="none") == {"transcriber": None}
+    assert opts(transcriber="t") == {"transcriber": "t"}
+
+
+def test_the_mm_hm_comes_from_the_provider_and_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    asked = []
+
+    class Voiced(FakeProvider):
+        async def backchannel(self, engine):
+            import math
+            import struct
+
+            asked.append(1)
+            wave = (int(8000 * math.sin(i / 12)) for i in range(9600))  # 0.4 s at 24 kHz
+            return b"".join(struct.pack("<h", x) for x in wave)
+
+    async def go(provider):
+        return await addon_module._backchannel(provider, FakeEngine())
+
+    first = asyncio.run(go(Voiced()))
+    assert first and asyncio.run(go(Voiced())) == first and asked == [1]
+    assert (tmp_path / "voice-addon" / "mmhm-fake-voice.pcm").exists()
+    hum = asyncio.run(go(FakeProvider()))  # no backchannel: a hum made in code
+    assert hum and not (tmp_path / "voice-addon" / "mmhm-fake.pcm").exists()
+
+
+def test_the_core_imports_no_provider_sdk():
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys\n"
+        "import voice_addon, voice_addon.addon, voice_addon.cli, voice_addon.conversation\n"
+        "import voice_addon.harness, voice_addon.providers, voice_addon.turn_taking\n"
+        "voice_addon.providers.names()\n"
+        "print(sorted(m for m in sys.modules if m.split('.')[0] in ('google', 'openai')))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "[]"

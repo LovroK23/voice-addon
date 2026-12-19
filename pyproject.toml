@@ -1,6 +1,6 @@
 [project]
 name = "voice-addon"
-version = "0.1.1"
+version = "0.2.0"
 description = "A natural voice for any agent harness, over the Agent Client Protocol."
 readme = "README.md"
 license = "MIT"
@@ -17,9 +17,10 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
     "Topic :: Software Development",
 ]
+# The core: ACP, the microphone and speaker, and echo cancellation. No voice provider:
+# each comes as an extra (or a package of its own) and registers below.
 dependencies = [
     "agent-client-protocol>=1.1,<2",
-    "google-genai>=1.50",
     "sounddevice>=0.5",
     "livekit>=1.4",  # WebRTC echo cancellation, Apache-2.0
 ]
@@ -31,9 +32,14 @@ Issues = "https://github.com/LovroK23/voice-addon/issues"
 [project.scripts]
 voice-addon = "voice_addon.cli:main"
 
+[project.entry-points."voice_addon.providers"]
+gemini = "voice_addon.gemini:Gemini"
+
 [project.optional-dependencies]
-# Kept empty so older install lines such as voice-addon[gemini,audio,aec] still work.
-gemini = []
+gemini = [
+    "google-genai>=1.50",
+]
+# In the core since 0.2.0; kept empty so older install lines still work.
 audio = []
 aec = []
 

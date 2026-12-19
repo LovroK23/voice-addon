@@ -9,8 +9,9 @@ tells you. It talks to agents over the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so any ACP agent
 works without extra code.
 
-**Status:** early, but usable every day. Tested with Codex, Claude Code and Gemini CLI. The voice is Gemini Live;
-other voice models can be added behind the same interface.
+**Status:** early, but usable every day. Tested with Codex, Claude Code and Gemini CLI.
+The voice comes from a provider you pick. Gemini is the first; adding another is one
+small adapter (see [Voice providers](#voice-providers)).
 
 ## What it does
 
@@ -33,14 +34,17 @@ other voice models can be added behind the same interface.
 
 ## Quick start
 
-You need Python 3.11 or newer, a microphone, and a Gemini API key from
-[Google AI Studio](https://aistudio.google.com/apikey).
+You need Python 3.11 or newer, a microphone, and a key for a voice provider. With
+Gemini, the key comes from [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```sh
-pip install voice-addon
+pip install "voice-addon[gemini]"
 export GEMINI_API_KEY=...
 voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --cwd path/to/your/project
 ```
+
+`pip install voice-addon` alone gives the core (ACP, microphone and speaker, echo
+cancellation) without a voice provider; the extra in brackets adds one.
 
 `--agent` is the command that starts any ACP agent, for example:
 
@@ -58,47 +62,84 @@ To type instead of talking, add `--text`.
 
 ## In your own harness
 
-voice-addon is also a Python SDK. Give it the command that starts your agent and the
-key, however your harness keeps its keys:
+voice-addon is also a Python SDK. Give it the command that starts your agent and a
+voice provider with its key, however your harness keeps its keys:
 
 ```python
 from voice_addon import VoiceAddon
+from voice_addon.gemini import Gemini
 
 addon = VoiceAddon(
     "npx -y @agentclientprotocol/codex-acp",
-    api_key=my_settings.gemini_key,
+    provider=Gemini(api_key=my_settings.gemini_key),
     cwd="path/to/project",
 )
 addon.run()  # until the user says "turn off this chat"; addon.stop() ends it too
 ```
 
-In async code, `await addon.run_async()`. Without `api_key` it reads `GEMINI_API_KEY`
-from the environment. The key is for the voice only: `GEMINI_API_KEY` and
-`GOOGLE_API_KEY` are taken out of the agent's environment. For an agent that uses the
-same key itself, pass `share_key_with_agent=True` (`--share-key` on the command line). The other arguments match the options below (`model`, `voice`, `language`,
-`transcriber`, `echo_cancel`, `input_device`, `output_device`, `agent_log`,
-`agent_auth`, `share_key_with_agent`), and
-`on_log` gets every line of what is going on.
+In async code, `await addon.run_async()`. The provider's own options (`model`,
+`voice`, `language`, `transcriber`) go to the provider; without `api_key`, Gemini
+reads `GEMINI_API_KEY`. `provider` may also be a name (`provider="gemini"`), and
+without it the only installed provider is used.
+
+The key is for the voice only: the provider's key variables are taken out of the
+agent's environment. For an agent that uses the same key itself, pass
+`share_key_with_agent=True` (`--share-key` on the command line). The other arguments
+match the options below (`echo_cancel`, `input_device`, `output_device`, `agent_log`,
+`agent_auth`), and `on_log` gets every line of what is going on.
 
 ## Options
 
 | Option | What it does |
 |---|---|
 | `--cwd` | the folder the agent works in (default: the current folder) |
-| `--model` | voice model (default: `gemini-4-live`) |
+| `--provider` | the voice provider (default: the only one installed); `--list-providers` lists them |
+| `--model` | voice model (default: the provider's, for Gemini `gemini-4-live`) |
 | `--voice`, `--language` | voice name and language code (for example `en-US`) |
-| `--transcriber` | live transcription model for turn-taking (default: `gemini-transcribe-live-1`; `none` turns it off) |
+| `--transcriber` | live transcription model for turn-taking (default: the provider's, for Gemini `gemini-transcribe-live-1`; `none` turns it off) |
 | `--echo-cancel auto\|on\|off` | echo cancellation (default: on when it is available) |
 | `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
 | `--agent-log` | file for the agent's own messages (default: `~/.cache/voice-addon/agent.log`; `-` shows them in the terminal, `none` drops them) |
 | `--agent-auth` | the login method the agent should use, by the id it offers over ACP |
-| `--share-key` | let the agent see `GEMINI_API_KEY` too |
+| `--share-key` | let the agent see the voice provider's key too |
 | `--text` | type instead of talking |
+
+## Voice providers
+
+| Provider | Install | Key |
+|---|---|---|
+| Gemini (Gemini Live, live transcription) | `pip install "voice-addon[gemini]"` | `GEMINI_API_KEY` |
+
+The core only knows a small contract, and each provider is an adapter that turns its
+own API into it. Turn-taking, interruptions, tasks, permissions and memory stay the
+same whichever provider speaks. To add a provider:
+
+1. Write a **voice engine** (`voice_addon.VoiceEngine`): connect with instructions and
+   tools, take microphone audio, start and end the user's turn, speak a note, answer
+   a tool call. It reports what happens as events: `audio`, `user_transcript`,
+   `reply_transcript`, `tool_call`, `interrupted`, `reply_done`, `closed`.
+2. Optionally a **transcriber** (`voice_addon.Transcriber`) with live words while the
+   user talks. Without one, turns end on pauses alone.
+3. Wrap them in a **provider** class (`voice_addon.Provider`): its `name`, the
+   environment variables that hold its key, `engine()`, and optionally
+   `transcriber()` and `backchannel()` (the "mm-hm" in its own voice).
+4. Register it in your package's `pyproject.toml`:
+
+   ```toml
+   [project.entry-points."voice_addon.providers"]
+   myvoice = "my_package.voice:MyVoice"
+   ```
+
+   It then works as `--provider myvoice`, or `VoiceAddon(agent, provider=MyVoice(...))`.
+
+`src/voice_addon/gemini.py` is the example to follow, and `tests/test_addon.py` runs
+the whole call with a provider that is not Gemini.
 
 ## Good to know
 
-- **Your voice goes to Google.** The audio and the conversation are sent to the
-  Gemini API. Task results are read to the voice model so it can tell you about them.
+- **Your voice goes to the provider.** The audio and the conversation are sent to its
+  API (to Google, with Gemini). Task results are read to the voice model so it can
+  tell you about them.
 - **The agent works with your permissions** in the `--cwd` folder. voice-addon only
   passes on what you ask for; what the agent may do is up to the agent and its own
   settings.
@@ -110,7 +151,7 @@ same key itself, pass `share_key_with_agent=True` (`--share-key` on the command 
 ## Development
 
 ```sh
-uv sync
+uv sync --all-extras
 uv run pytest
 uv run ruff check .
 ```
