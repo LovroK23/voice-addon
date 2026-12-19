@@ -122,11 +122,13 @@ class AcpHarness:
         command: Sequence[str],
         on_event: Callable[[Event], Any] = lambda event: None,
         cwd: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> None:
         if not command:
             raise ValueError("command must name the agent program")
         self.command = list(command)
         self.cwd = cwd or os.getcwd()
+        self.env = env  # the agent's environment; None: the same as ours
         self.on_event = on_event
         self._tasks: dict[str, Task] = {}
         self._questions: dict[str, Question] = {}
@@ -142,6 +144,7 @@ class AcpHarness:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             cwd=self.cwd,
+            env=self.env,
         )
         self._conn = connect_to_agent(_Client(self), self._proc.stdin, self._proc.stdout)
         await self._conn.initialize(

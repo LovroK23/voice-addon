@@ -69,9 +69,9 @@ addon.run()  # until the user says "turn off this chat"; addon.stop() ends it to
 ```
 
 In async code, `await addon.run_async()`. Without `api_key` it reads `GEMINI_API_KEY`
-from the environment. voice-addon uses the key for the voice only and does not put
-it into the agent's environment (a key already in your shell's environment is still
-seen by the agent, as any program you start would see it). The other arguments match the options below (`model`, `voice`, `language`,
+from the environment. The key is for the voice only: `GEMINI_API_KEY` and
+`GOOGLE_API_KEY` are taken out of the agent's environment. For an agent that uses the
+same key itself, pass `share_key_with_agent=True` (`--share-key` on the command line). The other arguments match the options below (`model`, `voice`, `language`,
 `transcriber`, `echo_cancel`, `input_device`, `output_device`), and `on_log` gets every
 line of what is going on.
 
@@ -85,6 +85,7 @@ line of what is going on.
 | `--transcriber` | live transcription model for turn-taking (default: `gemini-transcribe-live-1`; `none` turns it off) |
 | `--echo-cancel auto\|on\|off` | echo cancellation (default: on when the `aec` extra is installed) |
 | `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
+| `--share-key` | let the agent see `GEMINI_API_KEY` too |
 | `--text` | type instead of talking |
 
 ## Good to know

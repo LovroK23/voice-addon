@@ -54,8 +54,8 @@ class FakeTranscriber:
 
 
 class FakeHarness:
-    def __init__(self, command, cwd=None):
-        self.command, self.cwd = command, cwd or "."
+    def __init__(self, command, cwd=None, env=None):
+        self.command, self.cwd, self.env = command, cwd or ".", env
         self.on_event = None
         self.closed = False
         made["harness"] = self
@@ -144,3 +144,34 @@ def test_the_call_ends_when_the_voice_engine_closes(fakes):
         assert await asyncio.wait_for(running, 2) == "network gone"
 
     asyncio.run(go())
+
+
+def test_the_agent_does_not_get_the_voice_key(fakes, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    monkeypatch.setenv("GOOGLE_API_KEY", "secret2")
+    monkeypatch.setenv("OTHER", "kept")
+    env = VoiceAddon("agent").agent_env()
+    assert "GEMINI_API_KEY" not in env and "GOOGLE_API_KEY" not in env
+    assert env["OTHER"] == "kept"
+    shared = VoiceAddon("agent", share_key_with_agent=True).agent_env()
+    assert shared["GEMINI_API_KEY"] == "secret"
+
+
+def test_the_agent_process_really_starts_without_the_key(monkeypatch):
+    import sys
+
+    from voice_addon.harness import AcpHarness
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    env = VoiceAddon("agent").agent_env()
+
+    async def go():
+        probe = "import os, sys; sys.stdout.write(os.environ.get('GEMINI_API_KEY', 'none'))"
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", probe, stdout=asyncio.subprocess.PIPE, env=env
+        )
+        out, _ = await proc.communicate()
+        return out.decode()
+
+    assert asyncio.run(go()) == "none"
+    assert AcpHarness(["agent"], env=env).env is env

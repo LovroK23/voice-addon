@@ -32,7 +32,8 @@ message as if a stranger will read it.
 - **An SDK, with a program on top** (changed 2026-12-19). A harness puts a voice on its
   agent in a few lines: `VoiceAddon(agent_command, api_key=...).run()` (`addon.py`),
   passing the key however it keeps its keys. The `voice-addon` command is a thin
-  wrapper around it that reads the key from the environment. Either way it owns the
+  wrapper around it that reads the key from the environment. The key variables are
+  taken out of the agent's environment unless `share_key_with_agent` (`--share-key`). Either way it owns the
   microphone, the speaker and the voice engine, and talks to the agent over ACP.
 - **Harnesses connect over ACP.** voice-addon is an
   [Agent Client Protocol](https://agentclientprotocol.com) client. Any ACP agent works

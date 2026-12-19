@@ -29,8 +29,10 @@ class VoiceAddon:
 
     - ``agent``: the command that starts the agent, as a string or a list.
     - ``api_key``: the Gemini API key. Without it, ``GEMINI_API_KEY`` (or
-      ``GOOGLE_API_KEY``) from the environment. It is used for the voice only and not
-      put into the agent's environment.
+      ``GOOGLE_API_KEY``) from the environment. It is used for the voice only: those
+      variables are taken out of the agent's environment.
+    - ``share_key_with_agent``: leave them in, for an agent that uses the same key
+      itself (Gemini CLI with an API key).
     - ``cwd``: the folder the agent works in (default: the current folder).
     - ``transcriber``: the live transcription model for turn-taking; ``None`` turns it
       off (turns then end on pauses alone).
@@ -54,6 +56,7 @@ class VoiceAddon:
         input_device: int | str | None = None,
         output_device: int | str | None = None,
         on_log: Callable[[str], None] | None = print,
+        share_key_with_agent: bool = False,
     ) -> None:
         self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
         if not self.command:
@@ -72,9 +75,16 @@ class VoiceAddon:
         self.input_device = input_device
         self.output_device = output_device
         self.on_log = on_log
+        self.share_key_with_agent = share_key_with_agent
         self._stop: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_early = False
+
+    def agent_env(self) -> dict[str, str]:
+        """The environment the agent starts with: ours, without the voice key."""
+        if self.share_key_with_agent:
+            return dict(os.environ)
+        return {k: v for k, v in os.environ.items() if k not in KEY_VARIABLES}
 
     def _log(self, line: str) -> None:
         if self.on_log is not None:
@@ -118,7 +128,7 @@ class VoiceAddon:
         canceller = None
         if self.echo_cancel or (self.echo_cancel is None and echo.available()):
             canceller = echo.EchoCanceller(engine.input_rate, engine.output_rate)
-        harness = AcpHarness(self.command, cwd=self.cwd)
+        harness = AcpHarness(self.command, cwd=self.cwd, env=self.agent_env())
         speaker = Speaker(engine.output_rate, device=self.output_device)
         config = ConversationConfig()
         if canceller is not None:

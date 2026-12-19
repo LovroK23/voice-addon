@@ -45,6 +45,11 @@ def main(argv: list[str] | None = None) -> int:
         help="take the assistant's voice out of the microphone, so speakers work "
         "(needs voice-addon[aec]; auto: on when it is installed)",
     )
+    parser.add_argument(
+        "--share-key",
+        action="store_true",
+        help="let the agent see GEMINI_API_KEY too (for an agent that uses the same key)",
+    )
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
     parser.add_argument("--input-device", default=None, help="microphone (name or number)")
@@ -75,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             echo_cancel={"auto": None, "on": True, "off": False}[args.echo_cancel],
             input_device=_device(args.input_device),
             output_device=_device(args.output_device),
+            share_key_with_agent=args.share_key,
         )
     except ValueError as exc:
         print(f"{exc} Or use --text.", file=sys.stderr)
