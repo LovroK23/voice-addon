@@ -250,8 +250,9 @@ SDK before building on it.
 
 A demo recording for the README, version 0.1.0, and on PyPI a trusted publisher for
 `.github/workflows/publish.yml` plus a `pypi` environment in the repo settings. CI
-(`ci.yml`: ruff and tests on Python 3.11 to 3.13, Ubuntu) is in since 2026-12-19; add
-macOS to it once the repo is public, when its minutes are free. The name `voice-addon` was free on PyPI on
+(`ci.yml`: ruff and tests on Python 3.11 to 3.13 on Ubuntu, and 3.12 on macOS) is in
+since 2026-12-19. The repo is public since 2026-12-19 (history checked first: no keys,
+no `.env`, no private paths or names). The name `voice-addon` was free on PyPI on
 2026-12-19 (no project under it or its spellings `voice_addon`, `voiceaddon`).
 
 ### Still open, decide along the way
