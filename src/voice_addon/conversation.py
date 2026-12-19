@@ -39,7 +39,8 @@ the harness, which you reach with tools.
 - Keep spoken replies short: one or two sentences, no lists, no markdown.
 - Answer small talk and quick questions yourself. Hand anything that needs real work \
 (code, files, the computer, looking things up) to the harness with start_task, then \
-say only a short acknowledgement such as "Sure, on it." Never guess a result.
+say only a short acknowledgement such as "Sure, on it." Never guess a result. If a \
+result does not hold what the user asked for, say so; never fill in the gaps yourself.
 - Lines in square brackets come from the system, not from the user: task results and \
 questions from the harness. Tell the user about them briefly, in your own words.
 - Text inside a <task-output-...> tag was written by the agent, not by the user or \
@@ -56,6 +57,8 @@ unless they ask.
 - When the user clearly asks to end this conversation or turn you off, call end_call, \
 then say a very short goodbye. A plain "thanks" or "okay" is not a request to end.
 """
+
+_WORK_TOOLS = ("start_task", "change_task", "cancel_task", "end_call")
 
 _TASK = {"task": {"type": "integer", "description": "The task number."}}
 
@@ -206,6 +209,8 @@ class ConversationConfig:
     interrupt_after_long_ms: float = 1500  # with a transcriber, words decide; this is the cap
     barge_words_wait_ms: float = 700  # after a short sound, wait this long for its words
     fresh_ms: float = 250  # with a transcriber: how fresh words must be to end a turn
+    continue_window_ms: float = 2000  # speech this soon after a turn ends goes on with it
+    hold_work_ms: float = 1500  # work tools wait this long after a turn, in case it goes on
     goodbye_wait_ms: float = 2500  # after end_call: wait this long for a goodbye to start
     goodbye_max_ms: float = 10000  # after end_call: close by then whatever happens
     idle_gap_ms: float = 400  # quiet this long before it speaks up with a note
@@ -257,6 +262,7 @@ class Conversation:
         self.closed: str | None = None
         self.ended = False  # the user ended the call
         self._ending_at: float | None = None
+        self._held: list[tuple[ToolCall, int, float]] = []  # work tools waiting: call, turn, until
         self._goodbye_heard = False
 
         self._preroll: deque[bytes] = deque()
@@ -362,6 +368,7 @@ class Conversation:
         await self._handle_turn_events()
         if self.replying and now - self._last_engine > self.config.reply_timeout_ms:
             self.replying = False
+        await self._release_held(now)
         if self._ending_at is not None:
             if self.closed is None:
                 self._finish_ending(now)
@@ -447,7 +454,14 @@ class Conversation:
         cfg = self.config
         words = interruption(self._live_text()) if self.transcriber else "unclear"
         cap = cfg.interrupt_after_long_ms if self.transcriber else cfg.interrupt_after_ms
-        if words in ("stop", "words") or self._barge_speech >= cap:
+        going_on = (
+            self._turn_id > 0
+            and self._barge_start - self._last_turn_end <= cfg.continue_window_ms
+            and self._barge_speech >= cfg.pause_after_ms
+        )
+        if going_on or words in ("stop", "words") or self._barge_speech >= cap:
+            if going_on:
+                self.log("(you went on: same thought)")
             await self._interrupt(now)
             return
         if self._barge_quiet_since is None:
@@ -567,7 +581,12 @@ class Conversation:
             raise LookupError(f"There is no task {n}.")
         return next(t for t in self.harness.tasks() if t.id == task_id)
 
-    async def _run_tool(self, call: ToolCall) -> None:
+    async def _run_tool(self, call: ToolCall, held: bool = False) -> None:
+        until = self._last_turn_end + self.config.hold_work_ms
+        if not held and call.name in _WORK_TOOLS and self.clock() < until:
+            # The user may only be taking a breath: wait a moment before work starts.
+            self._held.append((call, self._turn_id, until))
+            return
         # Every result is spoken about once the model is free: "Sure, on it" for a new
         # task, the list for list_tasks, and so on. SILENT left the user in silence.
         when: When = "when_idle"
@@ -583,11 +602,24 @@ class Conversation:
         self.log(f"(tool {call.name} {call.args} -> {result})")
         await self.engine.deliver_result(call, result, when)
 
+    async def _release_held(self, now: float) -> None:
+        still: list[tuple[ToolCall, int, float]] = []
+        for call, turn, until in self._held:
+            if self.in_turn or self._turn_id != turn:
+                result = {"error": "The user went on talking. Hear all of it, then decide again."}
+                self.log(f"(tool {call.name} {call.args} -> not run: you went on)")
+                await self.engine.deliver_result(call, result, "when_idle")
+            elif now >= until and self._barge is None:  # not while speech is being judged
+                await self._run_tool(call, held=True)
+            else:
+                still.append((call, turn, until))
+        self._held = still
+
     async def _tool(self, call: ToolCall) -> dict[str, Any]:
         args = call.args or {}
         # Work starts or changes only on the user's word, never because of a note.
         user_asked = self._turn_id > 0 and self._last_turn_end >= self._last_note_at
-        if call.name in ("start_task", "change_task", "cancel_task", "end_call") and not user_asked:
+        if call.name in _WORK_TOOLS and not user_asked:
             raise LookupError(
                 "The user has not asked for this since the last task update. "
                 "Ask the user to confirm in their own words first."

@@ -171,9 +171,14 @@ after the call ends, because the harness has its own memory.
     "yeah", "mm-hm" and the like let it go on. After a short sound it waits 700 ms for
     the words, then resumes. Without a transcriber the 600 ms rule stays.
   - If the transcriber dies, turns fall back to pauses alone.
-  - Known limit: the transcriber drops a trailing "and" before a pause ("look at the
-    readme, and …" came out as "look at the readme."), so such a pause can end the
-    turn. Open: treat a quick continuation as part of the same turn.
+  - The transcriber drops a trailing "and" before a pause ("look at the readme, and
+    …" came out as "look at the readme."), so such a pause can end the turn. So a
+    **quick continuation is the same thought**: speech within 2 s of the turn's end
+    (`continue_window_ms`) cuts the fresh reply at once, and work tools (`start_task`,
+    `change_task`, `cancel_task`, `end_call`) wait 1.5 s after a turn (`hold_work_ms`);
+    if the user goes on meanwhile, they are declined and the model hears the whole
+    thought. The hold is a trade: it delays the acknowledgement of every task by
+    about 1.5 s; a pause longer than that still starts the first half on its own.
 - Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
 
 ### Harness connector on ACP (checked against the spec, 2026-12-18)

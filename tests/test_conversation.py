@@ -7,7 +7,7 @@ from pathlib import Path
 
 from acp.schema import PermissionOption
 
-from voice_addon.conversation import Conversation
+from voice_addon.conversation import Conversation, ConversationConfig
 from voice_addon.harness import AcpHarness, pick_option
 from voice_addon.voice import ToolCall
 
@@ -192,7 +192,7 @@ class FakeTranscriber:
 
 
 class Driver:
-    def __init__(self, harness=None, transcriber=None):
+    def __init__(self, harness=None, transcriber=None, config=None):
         self.now = 0.0
         self.engine = FakeEngine()
         self.speaker = FakeSpeaker()
@@ -203,6 +203,7 @@ class Driver:
             self.harness,
             self.speaker,
             clock=lambda: self.now,
+            config=config or ConversationConfig(continue_window_ms=0, hold_work_ms=0),
             log=self.lines.append,
             transcriber=transcriber,
         )
@@ -781,5 +782,48 @@ def test_end_call_needs_the_user_and_asks_about_running_tasks():
         assert d.engine.results()[-1][1]["status"] == "ending"
         await d.run(QUIET, 3000)
         assert d.talk.ended
+
+    run(go())
+
+
+# ---------- going on after a short pause ----------
+
+
+def test_work_waits_a_moment_and_is_dropped_if_the_user_goes_on():
+    async def go():
+        d = await Driver(config=ConversationConfig()).start()
+        await d.user_says("look at the readme")
+        await d.tool("start_task", request="look at the readme")
+        assert d.harness.calls == []  # held: the user may only be taking a breath
+        d.engine.calls.clear()
+        await d.run(LOUD, 400)  # and goes on
+        assert d.engine.results()[-1][0] == "start_task"
+        assert "error" in d.engine.results()[-1][1]
+        assert d.harness.calls == []
+
+    run(go())
+
+
+def test_work_starts_once_the_pause_is_long_enough():
+    async def go():
+        d = await Driver(config=ConversationConfig()).start()
+        await d.user_says("look at the readme")
+        await d.tool("start_task", request="look at the readme")
+        await d.run(QUIET, 2100)
+        assert d.harness.calls == [("submit", "look at the readme")]
+        assert d.engine.results()[-1][1]["status"] == "started"
+
+    run(go())
+
+
+def test_going_on_over_a_fresh_reply_interrupts_at_once():
+    async def go():
+        d = await Driver(config=ConversationConfig()).start()
+        await d.user_says("look at the readme")
+        await d.assistant_says()
+        d.engine.calls.clear()
+        await d.run(LOUD, 260)  # well under the 600 ms rule
+        assert d.engine.kinds()[0] == "start"
+        assert any("you went on" in line for line in d.lines)
 
     run(go())
