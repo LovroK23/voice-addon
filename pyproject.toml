@@ -1,6 +1,6 @@
 [project]
 name = "voice-addon"
-version = "0.3.0"
+version = "0.4.0"
 description = "A natural voice for any agent harness, over the Agent Client Protocol."
 readme = "README.md"
 license = "MIT"

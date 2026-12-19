@@ -8,7 +8,7 @@ VoiceAddon("npx -y @agentclientprotocol/codex-acp", provider=Gemini(api_key=key)
 The voice comes from a provider (``voice.Provider``); Gemini is the first.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from voice_addon.addon import VoiceAddon
 from voice_addon.remote import RemoteAudio
