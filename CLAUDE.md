@@ -341,3 +341,6 @@ no `.env`, no private paths or names).
 
 Several tasks at once, a push-to-talk fallback, latency targets, language and voice,
 and how to measure that it feels natural.
+Research on sounding human (gaps, backchannels, the wait during a task, how to
+measure it) and the changes it suggests, by expected gain: `docs/natural-voice.md`
+(2026-12-19).
