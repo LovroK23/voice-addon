@@ -247,3 +247,34 @@ def test_a_login_the_agent_does_not_offer_is_refused():
             await h.close()
 
     asyncio.run(go())
+
+
+def test_an_agent_in_this_process_works_the_same():
+    from fake_agent import FakeAgent
+
+    async def go():
+        events = []
+        h = AcpHarness(agent=FakeAgent(), on_event=events.append)
+        await h.start()
+        try:
+            task = await h.submit("summarise the notes")
+            await h.wait(task)
+            assert [e["text"] for e in events if e["type"] == "result"] == [
+                "done: summarise the notes"
+            ]
+            asking = await h.submit("ask before deleting")
+            await until(lambda: h.questions(asking))
+            assert await h.answer(h.questions(asking)[0].id, "yes")
+            await h.wait(asking)
+            assert h.tasks()[1].text == "chose: yes"
+        finally:
+            await h.close()
+
+    run(go())
+
+
+def test_the_harness_takes_a_command_or_an_agent_not_both():
+    with pytest.raises(ValueError, match="either"):
+        AcpHarness()
+    with pytest.raises(ValueError, match="either"):
+        AcpHarness(["agent"], agent=object())

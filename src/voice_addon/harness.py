@@ -1,8 +1,11 @@
 """Harness connector over ACP (Agent Client Protocol).
 
-voice-addon starts any ACP agent as a subprocess and gives each task its own session.
+voice-addon starts any ACP agent as a subprocess, or talks to one that lives in the
+same process (an ``acp.Agent`` object, over an in-memory connection), and gives each
+task its own session.
 
     harness = AcpHarness(["gemini", "--acp"], on_event=print)
+    harness = AcpHarness(agent=MyAgent(), on_event=print)  # in-process
     await harness.start()
     task_id = await harness.submit("summarise the open pull requests")
     ...
@@ -31,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from acp import PROTOCOL_VERSION, Client, RequestError, connect_to_agent
+from acp.agent.connection import AgentSideConnection
 from acp.schema import (
     AgentMessageChunk,
     AllowedOutcome,
@@ -119,16 +123,21 @@ def pick_option(reply: str, options: Sequence[PermissionOption]) -> str | None:
 class AcpHarness:
     def __init__(
         self,
-        command: Sequence[str],
+        command: Sequence[str] | None = None,
         on_event: Callable[[Event], Any] = lambda event: None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         stderr: Any = None,
         auth_method: str | None = None,
+        *,
+        agent: Any = None,
     ) -> None:
-        if not command:
+        if (command is None) == (agent is None):
+            raise ValueError("give either the command that starts the agent, or the agent")
+        if command is not None and not command:
             raise ValueError("command must name the agent program")
-        self.command = list(command)
+        self.command = list(command) if command is not None else None
+        self.agent = agent  # an ACP agent object in this process, instead of a command
         self.cwd = cwd or os.getcwd()
         self.env = env  # the agent's environment; None: the same as ours
         self.stderr = stderr  # where the agent's own messages go; None: our stderr
@@ -140,19 +149,25 @@ class AcpHarness:
         self._question_ids = itertools.count(1)
         self._proc: asyncio.subprocess.Process | None = None
         self._conn = None
+        self._agent_side: AgentSideConnection | None = None
 
     # ---------- lifecycle ----------
 
     async def start(self) -> None:
-        self._proc = await asyncio.create_subprocess_exec(
-            *self.command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            cwd=self.cwd,
-            env=self.env,
-            stderr=self.stderr,
-        )
-        self._conn = connect_to_agent(_Client(self), self._proc.stdin, self._proc.stdout)
+        if self.agent is not None:
+            ours, theirs = memory_transport_pair()
+            self._agent_side = AgentSideConnection(self.agent, theirs)
+            self._conn = connect_to_agent(_Client(self), ours)
+        else:
+            self._proc = await asyncio.create_subprocess_exec(
+                *self.command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                cwd=self.cwd,
+                env=self.env,
+                stderr=self.stderr,
+            )
+            self._conn = connect_to_agent(_Client(self), self._proc.stdin, self._proc.stdout)
         init = await self._conn.initialize(
             protocol_version=PROTOCOL_VERSION,
             client_capabilities=ClientCapabilities(),
@@ -178,6 +193,9 @@ class AcpHarness:
         if self._conn is not None:
             with contextlib.suppress(Exception):
                 await self._conn.close()
+        if self._agent_side is not None:
+            with contextlib.suppress(Exception):
+                await self._agent_side.close()
         if self._proc and self._proc.returncode is None:
             self._proc.terminate()
             with contextlib.suppress(ProcessLookupError):
@@ -324,6 +342,39 @@ class AcpHarness:
         result = self.on_event(event)
         if asyncio.iscoroutine(result):
             asyncio.ensure_future(result)
+
+
+class _Pipe:
+    """One end of an in-memory ACP connection: decoded JSON-RPC messages both ways.
+
+    It has the shape of the SDK's message transport (``send``, ``receive``, ``close``;
+    ``None`` from ``receive`` is the end), so an agent object in this process needs no
+    subprocess and no byte framing.
+    """
+
+    def __init__(self, outbox: asyncio.Queue, inbox: asyncio.Queue) -> None:
+        self._outbox, self._inbox = outbox, inbox
+        self._closed = False
+
+    async def send(self, message: dict[str, Any]) -> None:
+        if self._closed:
+            raise ConnectionError("the connection to the agent is closed")
+        await self._outbox.put(dict(message))
+
+    async def receive(self) -> dict[str, Any] | None:
+        return await self._inbox.get()
+
+    async def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._outbox.put_nowait(None)
+
+
+def memory_transport_pair() -> tuple[_Pipe, _Pipe]:
+    """Two joined ends: what one sends, the other receives."""
+    there: asyncio.Queue = asyncio.Queue()
+    back: asyncio.Queue = asyncio.Queue()
+    return _Pipe(there, back), _Pipe(back, there)
 
 
 def _short_name(task: str, words: int = 6) -> str:

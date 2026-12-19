@@ -5,6 +5,10 @@
 
     VoiceAddon("npx -y @agentclientprotocol/codex-acp", provider=Gemini(api_key=key)).run()
 
+The agent may also be an ACP agent object in the same process
+(``VoiceAddon(MyAgent(), ...)``), and the audio may come from somewhere else, such as
+a browser (``audio=RemoteAudio(...)``, see ``remote.py``).
+
 The harness passes the key however it keeps its keys. Any voice provider works the
 same way (``voice.Provider``). ``run`` blocks until the user
 ends the call ("turn off this chat"), ``stop()`` is called, or Ctrl+C. In async code,
@@ -20,16 +24,24 @@ import re
 import shlex
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from voice_addon import providers
 from voice_addon.text import safe
 from voice_addon.voice import Provider
 
+if TYPE_CHECKING:
+    from voice_addon.remote import RemoteAudio
+
 
 class VoiceAddon:
     """Talk to an ACP agent: the microphone, the speaker, the voice model and the agent.
 
-    - ``agent``: the command that starts the agent, as a string or a list.
+    - ``agent``: the command that starts the agent, as a string or a list, or an ACP
+      agent object (``acp.Agent``) that lives in this process.
+    - ``audio``: where the user's audio comes from and goes, for a user who is not at
+      this machine (``RemoteAudio``). Without it: this machine's microphone and
+      speaker.
     - ``provider``: the voice, as a provider object such as ``Gemini(api_key=key)``,
       or a provider's name (its key then comes from the environment). Without it, the
       only installed provider is used.
@@ -50,9 +62,10 @@ class VoiceAddon:
 
     def __init__(
         self,
-        agent: str | Sequence[str],
+        agent: str | Sequence[str] | Any,
         *,
         provider: Provider | str | None = None,
+        audio: RemoteAudio | None = None,
         cwd: str | None = None,
         echo_cancel: bool | None = None,
         input_device: int | str | None = None,
@@ -62,9 +75,14 @@ class VoiceAddon:
         agent_log: bool | str | os.PathLike | None = True,
         agent_auth: str | None = None,
     ) -> None:
-        self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
-        if not self.command:
-            raise ValueError("agent is empty: give the command that starts the ACP agent.")
+        self.agent = None if isinstance(agent, (str, list, tuple)) else agent
+        if self.agent is not None:
+            self.command: list[str] = []
+        else:
+            self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
+            if not self.command:
+                raise ValueError("agent is empty: give the command that starts the ACP agent.")
+        self.audio = audio
         if provider is None or isinstance(provider, str):
             provider = providers.make(provider)
         self.provider = provider
@@ -127,30 +145,52 @@ class VoiceAddon:
         engine = self.provider.engine()
         make_transcriber = getattr(self.provider, "transcriber", None)
         transcriber = make_transcriber() if callable(make_transcriber) else None
+        remote = self.audio
         canceller = None
-        if self.echo_cancel or (self.echo_cancel is None and echo.available()):
+        # The far end of a remote call cancels its own echo; it cannot be done here.
+        wants_echo_cancel = self.echo_cancel or (self.echo_cancel is None and echo.available())
+        if remote is None and wants_echo_cancel:
             canceller = echo.EchoCanceller(engine.input_rate, engine.output_rate)
-        log_path = self.agent_log_path()
-        log_file = _open_log(log_path) if log_path is not None else None
-        if log_file is not None:
-            stderr = log_file
-        elif self.agent_log == "terminal":
-            stderr = None
+        log_file = None
+        log_path = None
+        if self.agent is not None:
+            harness = AcpHarness(agent=self.agent, cwd=self.cwd, auth_method=self.agent_auth)
         else:
-            stderr = asyncio.subprocess.DEVNULL
-        harness = AcpHarness(
-            self.command,
-            cwd=self.cwd,
-            env=self.agent_env(),
-            stderr=stderr,
-            auth_method=self.agent_auth,
-        )
-        speaker = Speaker(engine.output_rate, device=self.output_device)
+            log_path = self.agent_log_path()
+            log_file = _open_log(log_path) if log_path is not None else None
+            if log_file is not None:
+                stderr = log_file
+            elif self.agent_log == "terminal":
+                stderr = None
+            else:
+                stderr = asyncio.subprocess.DEVNULL
+            harness = AcpHarness(
+                self.command,
+                cwd=self.cwd,
+                env=self.agent_env(),
+                stderr=stderr,
+                auth_method=self.agent_auth,
+            )
         config = ConversationConfig()
-        if canceller is not None:
-            speaker.on_output = canceller.played
-            # Little echo is left, so the user need not shout over the assistant.
-            config.barge_in_boost = 1.5
+        mic = None
+        if remote is not None:
+            speaker = remote.bind(engine.input_rate, engine.output_rate)
+            frames = remote.frames
+            if remote.echo_cancelled:
+                config.barge_in_boost = 1.5
+        else:
+            speaker = Speaker(engine.output_rate, device=self.output_device)
+            if canceller is not None:
+                speaker.on_output = canceller.played
+                # Little echo is left, so the user need not shout over the assistant.
+                config.barge_in_boost = 1.5
+            frames = asyncio.Queue()
+            mic = Microphone(
+                engine.input_rate,
+                frames.put_nowait,
+                device=self.input_device,
+                process=canceller.clean if canceller is not None else None,
+            )
         talk = Conversation(
             engine,
             harness,
@@ -159,13 +199,6 @@ class VoiceAddon:
             log=self._log,
             backchannel_sound=await _backchannel(self.provider, engine),
             transcriber=transcriber,
-        )
-        frames: asyncio.Queue[bytes] = asyncio.Queue()
-        mic = Microphone(
-            engine.input_rate,
-            frames.put_nowait,
-            device=self.input_device,
-            process=canceller.clean if canceller is not None else None,
         )
 
         async def ticker() -> None:
@@ -184,10 +217,14 @@ class VoiceAddon:
                 self._log(f"Agent messages go to {log_path}")
             await talk.start()
             speaker.start()
-            mic.start()
+            if mic is not None:
+                mic.start()
             ticking = asyncio.create_task(ticker())
-            self._log(f"Agent works in {harness.cwd}")
-            if canceller is not None:
+            if self.agent is None:
+                self._log(f"Agent works in {harness.cwd}")
+            if remote is not None:
+                self._log("Listening.")
+            elif canceller is not None:
                 # From a block being played to its echo being heard: both device
                 # latencies and one mic block. The canceller finds the exact delay itself.
                 canceller.set_delay((speaker.latency + mic.latency) * 1000 + 20)
@@ -202,7 +239,8 @@ class VoiceAddon:
                 await talk.mic_frame(pcm)
             return talk.closed or "stopped"
         finally:
-            mic.stop()
+            if mic is not None:
+                mic.stop()
             speaker.stop()
             if ticking is not None:
                 ticking.cancel()

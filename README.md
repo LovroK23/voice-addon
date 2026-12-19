@@ -90,6 +90,35 @@ agent's environment. For an agent that uses the same key itself, pass
 match the options below (`echo_cancel`, `input_device`, `output_device`, `agent_log`,
 `agent_auth`), and `on_log` gets every line of what is going on.
 
+### On a server
+
+When the user is not at this machine (a browser, a phone line), give voice-addon the
+audio with `RemoteAudio`, and the agent as an ACP agent object in the same process if
+you have one:
+
+```python
+from voice_addon import RemoteAudio, VoiceAddon
+
+audio = RemoteAudio(send=ws.send_bytes, control=ws.send_text)
+addon = VoiceAddon(MyAcpAgent(), provider=Gemini(api_key=key), audio=audio)
+call = asyncio.create_task(addon.run_async())
+async for pcm in ws.iter_bytes():  # the user's microphone, 16-bit mono at 16 kHz
+    audio.mic(pcm)
+addon.stop()  # the user hung up
+```
+
+`send` gets the voice in 20 ms pieces (16-bit mono, 24 kHz by default, `out_rate`),
+sent only `lead_ms` (200) ahead of what is being played, so the user hears an
+interruption cut it off at once. `control` gets `"pause"`, `"resume"` and `"clear"`
+for the audio the far end holds. Both may be async. The far end cancels its own echo,
+as a browser does with `getUserMedia({audio: {echoCancellation: true}})`; say
+`echo_cancelled=False` if it does not.
+
+The agent object is any `acp.Agent` from the ACP Python SDK. It is reached over an
+in-memory connection, so it needs no subprocess, and it works like one started by
+command: a session per task, `session/update` for progress and
+`session/request_permission` for questions.
+
 ## Options
 
 | Option | What it does |

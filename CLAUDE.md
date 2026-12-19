@@ -210,6 +210,16 @@ after the call ends, because the harness has its own memory.
 - **Harness** (`harness.py`, `AcpHarness`): `submit`, `steer`, `cancel`,
   `answer(question_id, reply)`, `questions`, `tasks`. Events: progress, question,
   result, failed.
+- **On a server** (built 2026-12-19, for a harness that serves users elsewhere):
+  `VoiceAddon(agent, audio=RemoteAudio(send, control))` (`remote.py`). The far end's
+  microphone comes in through `audio.mic(pcm)`; the voice goes out through `send`,
+  paced by the clock with `lead_ms` (200) ahead of what is played, so `played` (what
+  the user heard) is known without the far end reporting it. `control` gets
+  `pause`, `resume` and `clear`. No echo cancellation here: the far end does it
+  (`echo_cancelled`, default true, keeps the 1.5 barge-in boost). The agent may be an
+  ACP agent object instead of a command: `AcpHarness(agent=...)` joins it over an
+  in-memory message transport (`_Pipe`, our own, since the SDK's is private), still
+  plain ACP, so no per-harness code.
 - **The loop** (`conversation.py`, `Conversation`) joins them, provider-free. The voice
   model gets seven tools: `start_task`, `change_task`, `cancel_task`, `answer_question`,
   `list_tasks`, `task_details`, `end_call`. Results and questions wait in a queue and
