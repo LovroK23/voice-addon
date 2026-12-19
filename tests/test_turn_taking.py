@@ -161,3 +161,23 @@ def test_interruption_words():
     assert interruption("okay so what about the tests") == "words"
     assert interruption("the tests") == "unclear"
     assert interruption("") == "unclear"
+
+
+def test_words_from_before_the_pause_do_not_hold_back_an_early_end():
+    events = []
+    t = TurnTaker(TurnConfig(early_ms=100, fresh_ms=250), on_event=events.append)
+    t.speech(0)
+    t.transcript("what is the capital of", at=900)  # lagging behind the voice
+    t.silence(1000)
+    t.tick(1150)
+    assert [e["type"] for e in events] == ["speech_start", "pause_start", "early_end"]
+
+
+def test_fresh_unfinished_words_hold_back_an_early_end():
+    events = []
+    t = TurnTaker(TurnConfig(early_ms=100, fresh_ms=250), on_event=events.append)
+    t.speech(0)
+    t.silence(1000)
+    t.transcript("I want you to", at=1050)  # came during the pause
+    t.tick(1150)
+    assert "early_end" not in [e["type"] for e in events]

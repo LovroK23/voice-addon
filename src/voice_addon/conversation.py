@@ -356,6 +356,7 @@ class Conversation:
         self._spoke_at = -1e9  # when the assistant was last heard
         self._asked_turn = -1  # the user's turn after which the assistant asked something
         self._gap_due = False  # the next reply answers a turn: time it
+        self._reply_asked = -1.0  # when the engine was asked for the reply to the last turn
         self.stats: dict[str, Any] = {"gaps": [], "early": 0, "taken_back": 0}
 
     # ---------- lifecycle ----------
@@ -610,6 +611,7 @@ class Conversation:
                 self._early = True
                 self._early_events, self._early_frames = [], []
                 self.stats["early"] += 1
+                self._reply_asked = event["at"]
                 await self._end_engine_turn()
             elif kind == "resumed" and self._early:
                 await self._take_back(event["at"])
@@ -620,6 +622,7 @@ class Conversation:
                 early, self._early, self._no_early = self._early, False, False
                 held, self._early_events, self._early_frames = self._early_events, [], []
                 if not early:
+                    self._reply_asked = event["at"]
                     await self._end_engine_turn()
                 self._gap_due = True
                 self.replying = True
@@ -689,7 +692,12 @@ class Conversation:
                 self._gap_due = False
                 gap = self.clock() - self._speech_end
                 self.stats["gaps"].append(gap)
-                self.log(f"(answered {gap / 1000:.2f} s after you stopped)")
+                over = (self._last_turn_end - self._speech_end) / 1000
+                asked = (self._reply_asked - self._speech_end) / 1000
+                self.log(
+                    f"(answered {gap / 1000:.2f} s after you stopped; reply asked at "
+                    f"{asked:.2f} s, turn over at {over:.2f} s)"
+                )
             self.replying = True
             if self._ending_at is not None:
                 self._goodbye_heard = True  # the goodbye is being said

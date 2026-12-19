@@ -18,8 +18,9 @@ The rule:
 - any pause of at least ``max_pause_ms``: end of turn anyway
 - optional: no words at all and a pause of at least ``no_words_end_ms``: end of turn,
   for when the transcript has not arrived (yet)
-- optional: with ``early_ms`` set, a pause that long whose words do not sound
-  unfinished sends ``early_end`` once: the turn is probably over, so a reply can be
+- optional: with ``early_ms`` set, a pause that long sends ``early_end`` once, unless
+  words that came during the pause sound unfinished (words from before the pause may
+  just be lagging behind the voice, so they do not hold it back): the turn is probably over, so a reply can be
   prepared, but it is not certain yet. ``end_of_turn`` or ``resumed`` follows.
 - optional: with ``fresh_ms`` set, words only count as finished once the transcript was
   updated at least ``fresh_ms`` after the pause began. A streaming transcript lags the
@@ -182,7 +183,7 @@ class TurnTaker:
             cfg.early_ms is not None
             and not self._early_sent
             and pause >= cfg.early_ms
-            and (not self.text.strip() or sounds_finished(self.text))
+            and (not self.text.strip() or sounds_finished(self.text) or not self._news_in_pause())
         ):
             self._early_sent = True
             self.on_event({"type": "early_end", "pause_ms": pause, "at": now})
@@ -195,6 +196,12 @@ class TurnTaker:
             self.on_event(
                 {"type": "backchannel", "text": self.text.strip(), "pause_ms": pause, "at": now}
             )
+
+    def _news_in_pause(self) -> bool:
+        """Did the words change since the pause began? Always so without a timestamp."""
+        if self.config.fresh_ms is None or self._text_at is None:
+            return self.config.fresh_ms is None
+        return self._text_at >= self._silence_since
 
     def snapshot(self, now: float) -> dict[str, Any]:
         """What a screen needs to draw the current moment."""

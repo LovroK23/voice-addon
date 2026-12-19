@@ -636,7 +636,8 @@ def test_live_words_keep_listening_mid_sentence():
         await d.run(QUIET, 400)
         await live(d, "look at the readme and then")
         await d.run(QUIET, 1000)
-        assert "end" not in d.engine.kinds()  # longer than the 1.2 s no-words rule
+        assert d.talk.in_turn  # longer than the 1.2 s no-words rule
+        assert d.speaker.queued == 0  # an early reply, if any, is not heard
 
     run(go())
 
