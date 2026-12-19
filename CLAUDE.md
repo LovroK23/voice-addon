@@ -104,9 +104,10 @@ Implemented in `src/voice_addon/turn_taking.py`, with tests.
 
 **How it responds.** A small, fast voice model either answers by itself (a quick
 question or small talk) or hands the work to the harness. When it hands work off, it
-acknowledges at once ("Sure, on it."), then stays quiet until the task is done and
+acknowledges at once in a few words that name the action ("Okay, I'll run the
+tests."), tells what the agent is doing while it works (see Long tasks below), and
 tells the result briefly. If the harness needs an answer from the user, it asks right
-away. A long task gets a short "still working" now and then (see Long tasks below).
+away.
 
 **Interruptions: real or backchannel?** This applies when the user makes a sound while
 the add-on is speaking.
@@ -224,12 +225,18 @@ after the call ends, because the harness has its own memory.
   model gets seven tools: `start_task`, `change_task`, `cancel_task`, `answer_question`,
   `list_tasks`, `task_details`, `end_call`. Results and questions wait in a queue and
   are said when the line is quiet, questions first.
-- **Long tasks:** the loop keeps the latest step of each task (the agent's tool call
-  titles). A task that runs 30 s without news gets a "still working" note, said when
-  the line is quiet and after any other note, then at most every 90 s
-  (`progress_first_ms`, `progress_every_ms`). The step is agent text, so it goes in
-  the `<task-output-…>` tag like a result; news about the task drops a waiting
-  progress note. `list_tasks` gives `latest_step` for running tasks.
+- **Long tasks** (changed 2026-12-19 after `docs/natural-voice.md`): the loop keeps
+  each task's steps (the agent's tool call titles). The user hears what it is doing
+  after 10 s without news (`progress_first_ms`), then only when the agent moved to a
+  new step, after growing waits of 15, 20, then 30 s (`progress_backoff_ms`), or after
+  45 s on the same step (`progress_same_step_ms`); at most 5 notes a task
+  (`progress_max`), only after 2 s without the user's voice (`progress_quiet_ms`).
+  Once a task has run 30 s, one note also says the user can talk meanwhile or stop it
+  (`progress_offer_after_ms`). Each note asks for new words and no guessing of the
+  outcome. Fillers like "hmm" are not used for this: they promise an answer within
+  seconds. Steps are agent text, so they go in the `<task-output-…>` tag like a
+  result; news about the task drops a waiting progress note. `list_tasks` gives
+  `latest_step` for running tasks.
 - **Ending the call by voice** (`end_call`): the program says goodbye and exits (code
   0). It needs the user's own words like the task tools. If tasks are still running,
   the first call only says so; the model asks, and once the user agrees it calls
@@ -300,10 +307,26 @@ after the call ends, because the harness has its own memory.
     …" came out as "look at the readme."), so such a pause can end the turn. So a
     **quick continuation is the same thought**: speech within 2 s of the turn's end
     (`continue_window_ms`) cuts the fresh reply at once, and work tools (`start_task`,
-    `change_task`, `cancel_task`, `end_call`) wait 1.5 s after a turn (`hold_work_ms`);
-    if the user goes on meanwhile, they are declined and the model hears the whole
-    thought. The hold is a trade: it delays the acknowledgement of every task by
-    about 1.5 s; a pause longer than that still starts the first half on its own.
+    `change_task`, `cancel_task`, `end_call`) wait 0.6 s after a turn (`hold_work_ms`,
+    1.5 s until 2026-12-19); if the user goes on meanwhile, they are declined and the
+    model hears the whole thought. The hold is a trade: it delays the acknowledgement
+    of every task by that much; a pause longer than that still starts the first half
+    on its own.
+  - **Early replies** (2026-12-19): after 100 ms of pause past the VAD's 180 ms
+    hangover, if the words do not sound unfinished, the turn is ended at the engine
+    already (`early_reply_ms`, `early_end` from `TurnTaker`). Everything the engine
+    sends about its reply is held back until the turn is surely over, then played. If
+    the user goes on first, the reply is dropped unheard (`reply_heard(0)` where the
+    engine has it, then `start_user_turn`), its tool calls are declined silently, and
+    the mic audio of the pause is sent after all. A turn that began by cutting the
+    assistant off gets no early reply: Gemini ignores an `activity_start` that comes
+    while it still stops the old reply, so it answered "Stop." and never heard the
+    rest. Measured live from the end of speech to the first sound: plain answers
+    0.9 to 1.4 s with both providers (OpenAI was about 1.85 s before), a new task
+    about 1.9 to 2.0 s (2.8 to 3.2 s before). Every answer logs "(answered N s after
+    you stopped)", and the call ends with a summary line (`Conversation.summary()`:
+    median and p90 of that gap, early replies dropped, words per reply, repeated
+    openings).
 - Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
 
 ### Harness connector on ACP (checked against the spec, 2026-12-18)

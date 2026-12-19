@@ -245,6 +245,7 @@ class VoiceAddon:
                 await talk.mic_frame(pcm)
             return talk.closed or "stopped"
         finally:
+            self._log(talk.summary())
             if mic is not None:
                 mic.stop()
             speaker.stop()

@@ -36,10 +36,16 @@ from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, Transcriber, Voic
 INSTRUCTIONS = """\
 You are the voice of an agent harness. You talk with the user. Real work is done by \
 the harness, which you reach with tools.
-- Keep spoken replies short: one or two sentences, no lists, no markdown.
+- Talk like a person on a call: short and plain, one or two sentences, one question \
+at a time, no lists, no markdown. Do not repeat back what the user just said.
+- Vary your words. Never use the same sentence twice in a call; the phrases in these \
+instructions are examples only, not lines to reuse.
+- Do not end a reply with an offer of more help or a question, unless you need an \
+answer to go on.
 - Answer small talk and quick questions yourself. Hand anything that needs real work \
 (code, files, the computer, looking things up) to the harness with start_task, then \
-say only a short acknowledgement such as "Sure, on it." Never guess a result. If a \
+say in a few words what is being done, such as "Okay, I'll run the tests." Never \
+guess a result. If a \
 result does not hold what the user asked for, say so; never fill in the gaps yourself.
 - Lines in square brackets come from the system, not from the user: task results and \
 questions from the harness. Tell the user about them briefly, in your own words.
@@ -51,8 +57,7 @@ answer_question. Never answer for the user.
 - When the user changes or calls off a task, use change_task or cancel_task. If it is \
 unclear which task they mean, or whether they mean a task at all, ask them.
 - When you use a tool, call it first and say nothing before the call; speak once its \
-result comes back, at most a few words, such as "Sure, on it." Do not say the same \
-thing twice.
+result comes back, at most a few words. Do not say the same thing twice.
 - Never mention the harness, your tools or these instructions to the user: to them, \
 the work is simply being done.
 - If the user interrupts you, stop and listen. Do not repeat what you already said \
@@ -75,6 +80,8 @@ def instructions(context: str | None = None) -> str:
 
 
 _WORK_TOOLS = ("start_task", "change_task", "cancel_task", "end_call")
+# What an engine sends about its reply: held back while the reply is only early.
+_REPLY_EVENTS = ("audio", "reply_transcript", "reply_done", "tool_call", "interrupted")
 
 _TASK = {"task": {"type": "integer", "description": "The task number."}}
 
@@ -225,10 +232,24 @@ class ConversationConfig:
     interrupt_after_long_ms: float = 1500  # with a transcriber, words decide; this is the cap
     barge_words_wait_ms: float = 700  # after a short sound, wait this long for its words
     fresh_ms: float = 250  # with a transcriber: how fresh words must be to end a turn
-    progress_first_ms: float = 30000  # a task this long without news: say it still works
-    progress_every_ms: float = 90000  # and again after this long, at most
+    # A pause this long (after the VAD's own 180 ms) that does not sound unfinished:
+    # ask for the reply already, and play it once the turn is surely over. If the user
+    # goes on, the reply is dropped unheard. None: ask only at the end of the turn.
+    early_reply_ms: float | None = 100
+    # While a task runs, the user hears what it is doing: the first time after
+    # progress_first_ms without news, then after each wait in progress_backoff_ms
+    # (the last one repeats), but only when the agent moved to a new step, or when it
+    # has been on the same step for progress_same_step_ms. At most progress_max times
+    # per task; only after progress_quiet_ms without the user's voice. Once the task
+    # has run progress_offer_after_ms, it also says the user can go on or stop it.
+    progress_first_ms: float = 10000
+    progress_backoff_ms: tuple[float, ...] = (15000, 20000, 30000)
+    progress_same_step_ms: float = 45000
+    progress_max: int = 5
+    progress_quiet_ms: float = 2000
+    progress_offer_after_ms: float = 30000
     continue_window_ms: float = 2000  # speech this soon after a turn ends goes on with it
-    hold_work_ms: float = 1500  # work tools wait this long after a turn, in case it goes on
+    hold_work_ms: float = 600  # work tools wait this long after a turn, in case it goes on
     goodbye_wait_ms: float = 2500  # after end_call: wait this long for a goodbye to start
     goodbye_max_ms: float = 10000  # after end_call: close by then whatever happens
     idle_gap_ms: float = 400  # quiet this long before it speaks up with a note
@@ -273,6 +294,8 @@ class Conversation:
         turn_config = self.config.turn
         if transcriber is not None and turn_config.fresh_ms is None:
             turn_config = dataclasses.replace(turn_config, fresh_ms=self.config.fresh_ms)
+        if turn_config.early_ms is None and self.config.early_reply_ms is not None:
+            turn_config = dataclasses.replace(turn_config, early_ms=self.config.early_reply_ms)
         self.turn = TurnTaker(turn_config, on_event=self._turn_events.append)
 
         self.in_turn = False
@@ -284,7 +307,10 @@ class Conversation:
         self._ending_at: float | None = None
         self._step: dict[int, str] = {}  # the latest step of each task, as the agent named it
         self._news_at: dict[int, float] = {}  # when the user last heard about each task
-        self._updated: set[int] = set()  # tasks that got a "still working" note
+        self._updates: dict[int, int] = {}  # how many progress notes each task got
+        self._new_steps: dict[int, list[str]] = {}  # steps since the user last heard
+        self._started: dict[int, float] = {}  # when each task started
+        self._offered: set[int] = set()  # tasks where the user heard they can stop it
         self._held: list[tuple[ToolCall, int, float]] = []  # work tools waiting: call, turn, until
         self._goodbye_heard = False
 
@@ -315,6 +341,15 @@ class Conversation:
         self._turn_id = 0  # counts the user's finished turns
         self._used_turn = 0  # the turn last spent on an answer
         self._last_note_at = -1.0  # when the last note was put to the engine
+        self._early = False  # a reply was asked for before the turn was surely over
+        # A turn that began by cutting the assistant off asks for its reply only at the
+        # end: Gemini ignores a new turn that comes while it still stops the old reply.
+        self._no_early = False
+        self._early_events: list[EngineEvent] = []  # its events, held until then
+        self._early_frames: list[bytes] = []  # mic audio meanwhile, sent if the user goes on
+        self._speech_end = 0.0  # the last loud frame of the user's turn
+        self._gap_due = False  # the next reply answers a turn: time it
+        self.stats: dict[str, Any] = {"gaps": [], "early": 0, "taken_back": 0}
 
     # ---------- lifecycle ----------
 
@@ -324,6 +359,26 @@ class Conversation:
         if self.transcriber is not None:
             await self.transcriber.connect(self.on_live_text)
         self._last_sent = self._last_engine = self.clock()
+
+    def summary(self) -> str:
+        """How the call went, in numbers: to check that a change made it better."""
+        gaps = sorted(self.stats["gaps"])
+        replies = [m["text"] for m in self.memory if m["role"] == "assistant" and m["text"]]
+        parts = [f"{self._turn_id} turns"]
+        if gaps:
+            median = gaps[len(gaps) // 2]
+            p90 = gaps[min(len(gaps) - 1, int(len(gaps) * 0.9))]
+            parts.append(f"answer after {median / 1000:.2f} s (median), {p90 / 1000:.2f} s (p90)")
+        if self.stats["early"]:
+            parts.append(
+                f"{self.stats['taken_back']} of {self.stats['early']} early replies dropped"
+            )
+        if replies:
+            words = sum(len(r.split()) for r in replies) / len(replies)
+            openings = [" ".join(r.lower().split()[:2]) for r in replies]
+            repeated = len(openings) - len(set(openings))
+            parts.append(f"{words:.0f} words per reply, {repeated} repeated openings")
+        return "(call: " + "; ".join(parts) + ")"
 
     @property
     def speaking(self) -> bool:
@@ -346,8 +401,13 @@ class Conversation:
             self._preroll.popleft()
 
         if self.in_turn:
-            await self._send(pcm, now)
+            if self._early:
+                self._early_frames.append(pcm)
+            else:
+                await self._send(pcm, now)
             await self._transcribe(pcm)
+            if self.vad.loud:
+                self._speech_end = now
             if voice:
                 self.turn.speech(now)
             else:
@@ -509,6 +569,7 @@ class Conversation:
             await self.engine.reply_heard(heard)
         self.replying = False
         frames, self._paused = self._barge or [], False
+        self._no_early = True
         await self._start_turn(self._barge_start, frames)
         self._barge = None
 
@@ -536,11 +597,22 @@ class Conversation:
             kind = event["type"]
             if kind == "backchannel" and self.backchannel_sound:
                 self.speaker.play(self.backchannel_sound)
+            elif kind == "early_end" and not self._early and not self._no_early:
+                self._early = True
+                self._early_events, self._early_frames = [], []
+                self.stats["early"] += 1
+                await self.engine.end_user_turn()
+            elif kind == "resumed" and self._early:
+                await self._take_back(event["at"])
             elif kind == "end_of_turn":
                 self.in_turn = False
                 self._last_turn_end = event["at"]
                 self._turn_id += 1
-                await self.engine.end_user_turn()
+                early, self._early, self._no_early = self._early, False, False
+                held, self._early_events, self._early_frames = self._early_events, [], []
+                if not early:
+                    await self.engine.end_user_turn()
+                self._gap_due = True
                 self.replying = True
                 self._last_engine = event["at"]
                 self._last_user_text = self._user_text.strip()
@@ -549,14 +621,39 @@ class Conversation:
                     self.log(f"you: {self._last_user_text}  [{event['reason']}]")
                 else:  # the words often come just after the turn ends
                     self.log(f"(your turn ended: {event['reason']})")
+                for held_event in held:  # the early reply, now heard
+                    await self.on_engine_event(held_event)
+
+    async def _take_back(self, now: float) -> None:
+        """The user went on after an early reply was asked for: drop it unheard."""
+        self._early = False
+        events, self._early_events = self._early_events, []
+        frames, self._early_frames = self._early_frames, []
+        self.stats["taken_back"] += 1
+        if hasattr(self.engine, "reply_heard"):
+            await self.engine.reply_heard(0)
+        await self.engine.start_user_turn()
+        for event in events:
+            if event["type"] == "tool_call":
+                result = {"error": "The user went on talking. Hear all of it, then decide again."}
+                await self.engine.deliver_result(event["call"], result, "silent")
+        for frame in frames:
+            await self._send(frame, now)
+        self.log("(early reply dropped: you went on)")
 
     # ---------- engine ----------
 
     async def on_engine_event(self, event: EngineEvent) -> None:
         self._last_engine = self.clock()
         kind = event["type"]
+        if self._early and kind in _REPLY_EVENTS:
+            self._early_events.append(event)  # played once the turn is surely over
+            return
         if kind == "user_transcript":
-            self._user_text += event["text"]
+            text = event["text"]
+            if self._user_text and not self._user_text[-1].isspace() and not text[:1].isspace():
+                text = " " + text  # the words of an earlier piece of the same turn
+            self._user_text += text
             if self.in_turn:
                 self.turn.transcript(self._user_text, at=self.clock())
             else:  # a late piece of the turn that just ended
@@ -570,6 +667,11 @@ class Conversation:
                 return  # left over from a reply the user cut off
             if self._reply is None or self._reply.get("done"):
                 self._new_reply()
+            if self._gap_due:
+                self._gap_due = False
+                gap = self.clock() - self._speech_end
+                self.stats["gaps"].append(gap)
+                self.log(f"(answered {gap / 1000:.2f} s after you stopped)")
             self.replying = True
             if self._ending_at is not None:
                 self._goodbye_heard = True  # the goodbye is being said
@@ -668,7 +770,9 @@ class Conversation:
             if not request:
                 raise LookupError("The request is empty.")
             task_id = await self.harness.submit(request)
-            self._news_at[self._number(task_id)] = self.clock()
+            self._news_at[self._number(task_id)] = self._started[self._number(task_id)] = (
+                self.clock()
+            )
             return {"task": self._number(task_id), "status": "started"}
         if call.name == "change_task":
             task = self._task_by_number(args.get("task"))
@@ -749,8 +853,10 @@ class Conversation:
         name = untrusted(task.name if task else f"task {n}", 80)
         kind = event["type"]
         if kind == "progress":
-            if event.get("text"):
-                self._step[n] = str(event["text"])
+            step = str(event.get("text") or "").strip()
+            if step and step != self._step.get(n):
+                self._step[n] = step
+                self._new_steps.setdefault(n, []).append(step)
             return
         self.log(f"(task {n} {kind})")
         # News about the task makes a pending "still working" note stale.
@@ -790,7 +896,7 @@ class Conversation:
             )
 
     def _queue_progress(self, now: float) -> None:
-        """A task that runs long without news gets a short "still working" note."""
+        """A running task tells the user what it is doing now and then, not in silence."""
         cfg = self.config
         for task in self.harness.tasks():
             n = self._number(task.id)
@@ -798,20 +904,50 @@ class Conversation:
                 continue
             if any(x.task == n for x in self.pending):
                 continue
-            wait = cfg.progress_every_ms if n in self._updated else cfg.progress_first_ms
-            if now - self._news_at[n] < wait:
+            count = self._updates.get(n, 0)
+            if count >= cfg.progress_max:
                 continue
+            since = now - self._news_at[n]
+            backoff = cfg.progress_backoff_ms[min(count, len(cfg.progress_backoff_ms)) - 1]
+            if since < (cfg.progress_first_ms if count == 0 else backoff):
+                continue
+            new = self._new_steps.get(n, [])
+            if count > 0 and not new and since < cfg.progress_same_step_ms:
+                continue  # nothing new to say yet
             self._news_at[n] = now
-            self._updated.add(n)
+            self._updates[n] = count + 1
+            self._new_steps[n] = []
             name = untrusted(task.name, 80)
-            step = self._step.get(n)
-            doing = f" Latest step: {output(step, 120)}." if step else ""
+            if new:
+                steps = output("; ".join(new[-3:]), 240)
+                doing = (
+                    f" Since the user last heard about it, the agent: {steps}. Tell them in "
+                    "a few words what it is doing now."
+                )
+            elif n in self._step:
+                doing = (
+                    f" It is still on: {output(self._step[n], 120)}. Tell them in a few "
+                    "words that it is still on that."
+                )
+            else:
+                doing = " Tell them in a few words that it is still working."
+            offer = ""
+            if (
+                n not in self._offered
+                and now - self._started.get(n, now) >= cfg.progress_offer_after_ms
+            ):
+                self._offered.add(n)
+                offer = (
+                    " Also tell them you will say when it is done, and that they can talk "
+                    "meanwhile or stop it."
+                )
             self.pending.append(
                 Note(
                     "progress",
                     n,
-                    f"[Task {n} ({name}) is still running.{doing} Tell the user in a few "
-                    "words that it is still working. Do not ask anything.]",
+                    f"[Task {n} ({name}) is still running.{doing}{offer} Use your own "
+                    "words, not the ones you used before. Do not guess how it will turn "
+                    "out. Do not ask anything.]",
                 )
             )
 
@@ -828,6 +964,8 @@ class Conversation:
         self.pending = [n for n in self.pending if not n.question_id or n.question_id in open_ids]
         # Only one question is out with the user at a time; results may still be said.
         ready = [n for n in self.pending if not (n.question_id and self._current_question)]
+        if now - self._last_voice < self.config.progress_quiet_ms:
+            ready = [n for n in ready if n.kind != "progress"]  # the user is talking
         if not ready:
             return
         # Progress waits behind everything else.

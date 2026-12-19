@@ -286,9 +286,9 @@ def test_no_transcript_ends_the_turn_after_a_while():
         d = await Driver().start()
         await d.run(LOUD, 600)
         await d.run(QUIET, 1000)
-        assert "end" not in d.engine.kinds()
+        assert d.talk.in_turn
         await d.run(QUIET, 600)
-        assert "end" in d.engine.kinds()
+        assert not d.talk.in_turn
 
     run(go())
 
@@ -619,10 +619,10 @@ def test_live_words_end_a_finished_turn_quickly():
         await d.run(LOUD, 600)
         await live(d, "look at the readme")
         await d.run(QUIET, 500)
-        assert "end" not in d.engine.kinds()  # not trusted yet: made before the pause
+        assert d.talk.in_turn  # not trusted yet: made before the pause
         await live(d, "look at the readme")  # the transcriber catches up after the pause
         await d.run(QUIET, 300)
-        assert "end" in d.engine.kinds()
+        assert not d.talk.in_turn
         assert d.talk.transcriber.frames > 30  # it heard the turn
 
     run(go())
@@ -832,22 +832,57 @@ def test_going_on_over_a_fresh_reply_interrupts_at_once():
 # ---------- long tasks ----------
 
 
-def test_a_long_task_gets_a_still_working_note_then_rarely():
+def test_a_running_task_tells_what_it_does_then_less_often():
     async def go():
         d = await Driver().start()
         await d.user_says("check the logs")
         await d.tool("start_task", request="check the logs")
-        await d.harness.on_event({"type": "progress", "task": "t1", "text": "Reading app.log"})
-        await d.run(QUIET, 29000)
+        step = d.harness.on_event
+        await step({"type": "progress", "task": "t1", "text": "Reading app.log"})
+        await d.run(QUIET, 9000)
         assert d.engine.said() == []
-        await d.run(QUIET, 1500)
-        [note] = d.engine.said()
-        assert "still running" in note and "Reading app.log" in note
+        await d.run(QUIET, 1500)  # about 10 s: what it is doing
+        [first] = d.engine.said()
+        assert "Reading app.log" in first and "doing now" in first and "stop it" not in first
         await d.engine_event(type="reply_done")
-        await d.run(QUIET, 60000)
-        assert len(d.engine.said()) == 1  # not again so soon
-        await d.run(QUIET, 31000)
-        assert len(d.engine.said()) == 2
+        await d.run(QUIET, 20000)
+        assert len(d.engine.said()) == 1  # same step: nothing new to say
+        await step({"type": "progress", "task": "t1", "text": "Running the tests"})
+        await d.run(QUIET, 500)
+        second = d.engine.said()[-1]
+        assert len(d.engine.said()) == 2 and "Running the tests" in second
+        assert "stop it" in second  # it has run 30 s: the user can go on or stop it
+        await d.engine_event(type="reply_done")
+        await step({"type": "progress", "task": "t1", "text": "Reading test output"})
+        await d.run(QUIET, 15000)
+        assert len(d.engine.said()) == 2  # the wait grows: 20 s now
+        await d.run(QUIET, 5500)
+        third = d.engine.said()[-1]
+        assert "Reading test output" in third and "stop it" not in third  # offered once
+        await d.engine_event(type="reply_done")
+        await d.run(QUIET, 46000)  # long on one step: still say so
+        assert "still on" in d.engine.said()[-1]
+        await d.engine_event(type="reply_done")
+        for _ in range(4):
+            await d.run(QUIET, 46000)
+            await d.engine_event(type="reply_done")
+        assert len(d.engine.said()) == 5  # at most five per task
+
+    run(go())
+
+
+def test_no_progress_while_the_user_talks():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.run(QUIET, 9500)
+        await d.talk.tick()
+        d.talk._last_voice = d.now  # the user just made a sound
+        await d.run(QUIET, 1000)
+        assert d.engine.said() == []
+        await d.run(QUIET, 1200)
+        assert len(d.engine.said()) == 1
 
     run(go())
 
@@ -907,3 +942,113 @@ def test_the_harness_can_tell_the_voice_about_its_agent():
     told = instructions("You are Ana, the shop's assistant. Speak Slovenian.")
     assert told.startswith(INSTRUCTIONS)
     assert told.rstrip().endswith("You are Ana, the shop's assistant. Speak Slovenian.")
+
+
+# ---------- early replies ----------
+
+
+def test_an_early_reply_is_held_until_the_turn_is_over():
+    async def go():
+        d = await Driver().start()
+        await d.run(LOUD, 600)
+        await d.engine_event(type="user_transcript", text="what time is it")
+        await d.run(QUIET, 300)  # the VAD's hangover and a short pause
+        assert d.talk.in_turn and d.engine.kinds()[-1] == "end"  # reply already asked for
+        await d.assistant_says("It is noon.", ms=500)
+        assert d.speaker.queued == 0  # not played: the user may go on
+        await d.run(QUIET, 400)
+        assert not d.talk.in_turn
+        assert d.speaker.queued > 0
+        assert d.engine.kinds().count("end") == 1
+        assert d.talk.memory[-1] == {"role": "assistant", "text": "It is noon."}
+        assert any("after you stopped" in line for line in d.lines)
+        assert len(d.talk.stats["gaps"]) == 1
+
+    run(go())
+
+
+def test_an_early_reply_is_dropped_when_the_user_goes_on():
+    class TrimmingEngine(FakeEngine):
+        async def reply_heard(self, ms):
+            self.calls.append(("heard", ms))
+
+    async def go():
+        d = Driver()
+        d.engine = TrimmingEngine()
+        d.talk.engine = d.engine
+        await d.start()
+        await d.run(LOUD, 600)
+        await d.engine_event(type="user_transcript", text="look at the readme")
+        await d.run(QUIET, 300)
+        await d.assistant_says("Sure.", ms=500)
+        await d.tool("start_task", request="look at the readme")
+        d.engine.calls.clear()
+        await d.run(LOUD, 400)  # "...and the tests"
+        kinds = [c[0] for c in d.engine.calls]
+        assert kinds[:2] == ["heard", "start"]
+        assert d.engine.calls[0] == ("heard", 0)
+        [(name, result, when)] = d.engine.results()
+        assert name == "start_task" and "error" in result and when == "silent"
+        assert d.harness.calls == []  # no work started
+        assert "audio" in kinds  # the pause went to the engine after all
+        assert d.speaker.queued == 0
+        assert not any(m["role"] == "assistant" for m in d.talk.memory)
+        assert d.talk.stats["taken_back"] == 1
+        await d.engine_event(type="user_transcript", text=" and the tests")
+        await d.run(QUIET, 800)
+        assert not d.talk.in_turn
+        assert d.talk.memory[-1] == {"role": "user", "text": "look at the readme and the tests"}
+
+    run(go())
+
+
+def test_no_early_reply_when_the_words_are_unfinished():
+    async def go():
+        d = await Driver().start()
+        await d.run(LOUD, 600)
+        await d.engine_event(type="user_transcript", text="I want you to")
+        await d.run(QUIET, 1000)
+        assert "end" not in d.engine.kinds()
+
+    run(go())
+
+
+def test_early_replies_can_be_switched_off():
+    async def go():
+        cfg = ConversationConfig(continue_window_ms=0, hold_work_ms=0, early_reply_ms=None)
+        d = await Driver(config=cfg).start()
+        await d.run(LOUD, 600)
+        await d.engine_event(type="user_transcript", text="what time is it")
+        await d.run(QUIET, 300)
+        assert "end" not in d.engine.kinds()
+        await d.run(QUIET, 400)
+        assert "end" in d.engine.kinds()
+
+    run(go())
+
+
+def test_the_summary_gives_the_numbers_of_the_call():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("what time is it")
+        await d.assistant_says("It is noon.", ms=500)
+        await d.engine_event(type="reply_done")
+        summary = d.talk.summary()
+        assert "1 turns" in summary and "median" in summary and "words per reply" in summary
+
+    run(go())
+
+
+def test_a_turn_that_cuts_the_assistant_off_gets_no_early_reply():
+    async def go():
+        d = await Driver(transcriber=FakeTranscriber()).start()
+        await d.assistant_says()
+        await d.run(LOUD, 300)
+        await live(d, "stop")
+        await d.run(QUIET, 40)
+        assert d.talk.in_turn  # interrupted
+        d.engine.calls.clear()
+        await d.run(QUIET, 300)
+        assert "end" not in d.engine.kinds()
+
+    run(go())

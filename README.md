@@ -21,10 +21,11 @@ small adapter (see [Voice providers](#voice-providers)).
 - **Interruptions.** Say "stop", "wait" or a real question while it talks, and it stops
   and listens. "Yeah", "mm-hm" or a cough do not stop it.
 - **Work goes to your agent.** Ask for anything that needs real work and it starts a
-  task, says "Sure, on it", and stays free to talk while the task runs. You can change
+  task, says in a few words what it is doing, tells you what the agent is up to while
+  it works, and stays free to talk. You can change
   or call off a task by voice, and ask how it is going.
-- **It speaks up when there is news:** a result, a failure, a long task that is still
-  running, or a question from the agent.
+- **It speaks up when there is news:** a result, a failure, a new step of a long task,
+  or a question from the agent.
 - **Permissions stay yours.** When the agent asks for permission, the answer is taken
   from your own words, not from what the voice model says.
 - **Speakers work.** Echo cancellation takes the assistant's voice out of the

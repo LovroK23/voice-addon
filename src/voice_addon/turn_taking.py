@@ -7,7 +7,8 @@ Feed it three kinds of input and call ``tick()`` often:
 - ``transcript(text)``: the words of the current turn so far
 
 It reports through ``on_event`` with one of these event types:
-``speech_start``, ``pause_start``, ``resumed``, ``backchannel``, ``end_of_turn``.
+``speech_start``, ``pause_start``, ``resumed``, ``backchannel``, ``early_end``,
+``end_of_turn``.
 
 The rule:
 
@@ -17,6 +18,9 @@ The rule:
 - any pause of at least ``max_pause_ms``: end of turn anyway
 - optional: no words at all and a pause of at least ``no_words_end_ms``: end of turn,
   for when the transcript has not arrived (yet)
+- optional: with ``early_ms`` set, a pause that long whose words do not sound
+  unfinished sends ``early_end`` once: the turn is probably over, so a reply can be
+  prepared, but it is not certain yet. ``end_of_turn`` or ``resumed`` follows.
 - optional: with ``fresh_ms`` set, words only count as finished once the transcript was
   updated at least ``fresh_ms`` after the pause began. A streaming transcript lags the
   voice, and a stale one can look finished in the middle of a sentence.
@@ -115,6 +119,7 @@ class TurnConfig:
     max_pause_ms: float = 3000
     no_words_end_ms: float | None = None
     fresh_ms: float | None = None
+    early_ms: float | None = None
 
 
 @dataclass
@@ -128,6 +133,7 @@ class TurnTaker:
     _silence_since: float | None = field(default=None, init=False)
     _backchannel_sent: bool = field(default=False, init=False)
     _text_at: float | None = field(default=None, init=False)
+    _early_sent: bool = field(default=False, init=False)
 
     def speech(self, now: float) -> None:
         if self.state == "speaking":
@@ -139,6 +145,7 @@ class TurnTaker:
             self.on_event({"type": "speech_start", "at": now})
         self.state = "speaking"
         self._silence_since = None
+        self._early_sent = False
 
     def silence(self, since: float) -> None:
         if self.state != "speaking":
@@ -171,6 +178,14 @@ class TurnTaker:
             and pause >= cfg.no_words_end_ms
         ):
             self._end_turn(now, "no_words")
+        elif (
+            cfg.early_ms is not None
+            and not self._early_sent
+            and pause >= cfg.early_ms
+            and (not self.text.strip() or sounds_finished(self.text))
+        ):
+            self._early_sent = True
+            self.on_event({"type": "early_end", "pause_ms": pause, "at": now})
         elif (
             not sounds_finished(self.text)
             and not self._backchannel_sent
@@ -211,3 +226,4 @@ class TurnTaker:
         self._silence_since = None
         self._backchannel_sent = False
         self._text_at = None
+        self._early_sent = False
