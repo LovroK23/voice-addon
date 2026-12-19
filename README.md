@@ -9,7 +9,7 @@ tells you. It talks to agents over the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so any ACP agent
 works without extra code.
 
-**Status:** early, but usable every day. Tested with Codex. The voice is Gemini Live;
+**Status:** early, but usable every day. Tested with Codex and Claude Code. The voice is Gemini Live;
 other voice models can be added behind the same interface.
 
 ## What it does

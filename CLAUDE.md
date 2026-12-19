@@ -56,8 +56,10 @@ message as if a stranger will read it.
 - `src/voice_addon/harness.py` is the ACP harness connector (`AcpHarness`), tested against
   `tests/fake_agent.py`. `voice-addon --agent "<cmd>" --text` drives it by typing.
   Tried against a real agent: Codex through
-  `npx -y @agentclientprotocol/codex-acp` (2.16.1). Claude Code's adapter is
-  `@agentclientprotocol/claude-agent-acp`.
+  `npx -y @agentclientprotocol/codex-acp` (2.16.1), and Claude Code through
+  `npx -y @agentclientprotocol/claude-agent-acp` (2026-12-19: starts in about 9 s,
+  answers, uses tools). That adapter writes diagnostic lines to stderr, which show in
+  the terminal.
 - `src/voice_addon/addon.py` is the SDK (`VoiceAddon`): it builds the engine,
   transcriber, echo canceller, devices and harness, and runs the call. `cli.py` only
   parses options and calls it (plus the `--text` loop). Tested with fakes in
@@ -236,8 +238,7 @@ SDK before building on it.
 
 ### Before the first release
 
-CI on GitHub Actions (tests and ruff on every push, trusted publishing to PyPI), try the Claude Code and Gemini CLI
-adapters, a demo recording for the README, version 0.1.0. CI waits until just before
+CI on GitHub Actions (tests and ruff on every push, trusted publishing to PyPI), try the Gemini CLI adapter, a demo recording for the README, version 0.1.0. CI waits until just before
 the repo goes public (decided 2026-12-19). The name `voice-addon` was free on PyPI on
 2026-12-19 (no project under it or its spellings `voice_addon`, `voiceaddon`).
 
