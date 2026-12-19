@@ -139,3 +139,25 @@ def hum(rate: int, ms: int = 260) -> bytes:
         env = math.sin(math.pi * i / n) ** 2
         out.append(int(2500 * env * math.sin(2 * math.pi * f * t)))
     return out.tobytes()
+
+
+def soften(pcm: bytes, rate: int, peak: int = 6000, floor: int = 400, fade_ms: int = 15) -> bytes:
+    """Cut the silence around a sound, fade its edges and bring it down to ``peak``.
+
+    Used for the "mm-hm": it should sit under the user's voice, not over it.
+    """
+    from array import array
+
+    samples = array("h", pcm[: len(pcm) // 2 * 2])
+    loud = [i for i, x in enumerate(samples) if abs(x) > floor]
+    if not loud:
+        return b""
+    samples = samples[loud[0] : loud[-1] + 1]
+    top = max(abs(x) for x in samples) or 1
+    fade = max(1, rate * fade_ms // 1000)
+    n = len(samples)
+    out = array("h")
+    for i, x in enumerate(samples):
+        edge = min(1.0, i / fade, (n - 1 - i) / fade)
+        out.append(int(x * peak / top * edge))
+    return out.tobytes()

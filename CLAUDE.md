@@ -150,7 +150,11 @@ after the call ends, because the harness has its own memory.
   600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter
   resumes. The user must be twice as loud as usual while it talks, because there is no
   echo cancellation yet: use headphones.
-- The "mm-hm" is a short hum made in code, a placeholder until there is a real voice.
+- The "mm-hm" is said in the voice model's own voice: on first use a short Live session
+  of its own asks for one (`make_backchannel`), checks that the transcript is only a
+  listening sound and that it lasts 0.2 to 1.5 s, trims and lowers it (`soften`, peak
+  6000) and keeps it in `~/.cache/voice-addon/` per model and voice. If anything
+  fails, a hum made in code is used. Checked 2026-12-19: 1.7 s the first time.
 - **First voice engine: Gemini Live** (`gemini.py`, extra `[gemini]`). Default model
   `gemini-4-live` (GA, async tools; `gemini-live-1` is not open to every key). Its own activity detection is off, our
   turn-taking sends `activity_start`/`activity_end`. Input and output transcription

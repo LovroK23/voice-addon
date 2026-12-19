@@ -229,3 +229,25 @@ def test_a_dropped_connection_resumes_or_closes():
 def test_config_asks_for_resumption():
     config = build_config("hi", [], None, None, handle="h7")
     assert config.session_resumption.handle == "h7"
+
+
+def test_soften_trims_fades_and_lowers():
+    from array import array
+
+    from voice_addon.audio_io import soften
+
+    loud = array("h", [0] * 100 + [20000, -20000] * 500 + [0] * 100).tobytes()
+    out = array("h", soften(loud, 24000, peak=6000))
+    assert len(out) == 1000  # the silence is gone
+    assert max(abs(x) for x in out) <= 6000
+    assert out[0] == 0 and out[-1] == 0  # faded edges
+    assert soften(bytes(200), 24000) == b""
+
+
+def test_backchannel_text_check():
+    from voice_addon.gemini import _BACKCHANNEL_TEXT
+
+    for ok in ("Mm-hm.", "mhm", "Uh-huh!", "Hmm."):
+        assert _BACKCHANNEL_TEXT.fullmatch(ok)
+    for bad in ("Okay, I'm listening.", "Sure"):
+        assert not _BACKCHANNEL_TEXT.fullmatch(bad)

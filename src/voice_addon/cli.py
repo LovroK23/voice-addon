@@ -14,6 +14,7 @@ import re
 import shlex
 import sys
 import unicodedata
+from pathlib import Path
 
 from voice_addon import __version__
 from voice_addon.harness import AcpHarness
@@ -100,7 +101,7 @@ def _device(value: str | None):
 
 
 async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str) -> int:
-    from voice_addon.audio_io import Microphone, Speaker, hum
+    from voice_addon.audio_io import Microphone, Speaker
     from voice_addon.conversation import Conversation
     from voice_addon.gemini import DEFAULT_MODEL, DEFAULT_TRANSCRIBER, GeminiLive, GeminiTranscriber
 
@@ -120,7 +121,7 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         harness,
         speaker,
         log=lambda line: print(safe(line)),
-        backchannel_sound=hum(engine.output_rate),
+        backchannel_sound=await _backchannel(engine),
         transcriber=transcriber,
     )
     frames: asyncio.Queue[bytes] = asyncio.Queue()
@@ -166,6 +167,31 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
 
 # A line sent this soon after a question was typed before it could be read.
 TOO_FAST_S = 1.0
+
+
+def _cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "voice-addon"
+
+
+async def _backchannel(engine) -> bytes:
+    """The "mm-hm" in the model's own voice, made once and kept; a hum otherwise."""
+    from voice_addon.audio_io import hum, soften
+    from voice_addon.gemini import make_backchannel
+
+    name = re.sub(r"[^\w.-]+", "_", f"mmhm-{engine.model}-{engine.voice or 'default'}")
+    path = _cache_dir() / f"{name}.pcm"
+    with contextlib.suppress(OSError):
+        if path.stat().st_size > 0:
+            return path.read_bytes()
+    pcm = await make_backchannel(engine)
+    if not pcm:
+        return hum(engine.output_rate)
+    sound = soften(pcm, engine.output_rate)
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(sound)
+    return sound or hum(engine.output_rate)
 
 
 def safe(text: object) -> str:
