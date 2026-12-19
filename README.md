@@ -114,6 +114,10 @@ for the audio the far end holds. Both may be async. The far end cancels its own 
 as a browser does with `getUserMedia({audio: {echoCancellation: true}})`; say
 `echo_cancelled=False` if it does not.
 
+`context` tells the voice about the agent it speaks for (its name, what it can do,
+the language to speak), so it does not promise work the agent cannot do. It goes
+into the voice model's instructions after the rules.
+
 The agent object is any `acp.Agent` from the ACP Python SDK. It is reached over an
 in-memory connection, so it needs no subprocess, and it works like one started by
 command: a session per task, `session/update` for progress and

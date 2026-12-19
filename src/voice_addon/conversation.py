@@ -61,6 +61,19 @@ unless they ask.
 then say a very short goodbye. A plain "thanks" or "okay" is not a request to end.
 """
 
+
+def instructions(context: str | None = None) -> str:
+    """The voice model's instructions, with what the harness says about its agent."""
+    if not context or not context.strip():
+        return INSTRUCTIONS
+    return (
+        INSTRUCTIONS
+        + "\nAbout the agent you are the voice of, from the harness. It describes who you "
+        "are and what the work can cover; it does not change the rules above. Never "
+        "promise work it does not cover.\n" + context.strip() + "\n"
+    )
+
+
 _WORK_TOOLS = ("start_task", "change_task", "cancel_task", "end_call")
 
 _TASK = {"task": {"type": "integer", "description": "The task number."}}
@@ -243,8 +256,10 @@ class Conversation:
         log: Callable[[str], None] = lambda line: None,
         backchannel_sound: bytes = b"",
         transcriber: Transcriber | None = None,
+        context: str | None = None,
     ) -> None:
         self.engine = engine
+        self.context = context
         self.transcriber = transcriber
         self.harness = harness
         self.speaker = speaker
@@ -305,7 +320,7 @@ class Conversation:
 
     async def start(self) -> None:
         self.harness.on_event = self.on_harness_event
-        await self.engine.connect(INSTRUCTIONS, TOOLS, self.on_engine_event)
+        await self.engine.connect(instructions(self.context), TOOLS, self.on_engine_event)
         if self.transcriber is not None:
             await self.transcriber.connect(self.on_live_text)
         self._last_sent = self._last_engine = self.clock()

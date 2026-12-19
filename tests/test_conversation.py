@@ -898,3 +898,12 @@ def test_an_engine_that_keeps_the_reply_is_told_how_much_was_heard():
         assert 900 <= heard <= 1400  # a second, and the moment before it paused
 
     run(go())
+
+
+def test_the_harness_can_tell_the_voice_about_its_agent():
+    from voice_addon.conversation import INSTRUCTIONS, instructions
+
+    assert instructions(None) == INSTRUCTIONS == instructions("  ")
+    told = instructions("You are Ana, the shop's assistant. Speak Slovenian.")
+    assert told.startswith(INSTRUCTIONS)
+    assert told.rstrip().endswith("You are Ana, the shop's assistant. Speak Slovenian.")

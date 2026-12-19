@@ -56,6 +56,9 @@ class VoiceAddon:
     - ``agent_log``: where the agent's own messages (its stderr) go, so they do not
       mix with the conversation: ``True`` for ``~/.cache/voice-addon/agent.log``, a
       path for another file, ``"terminal"`` for the terminal, ``False`` for nowhere.
+    - ``context``: what the voice should know about the agent it speaks for: its name,
+      what it can do, the language to speak. It goes into the voice model's
+      instructions, after the rules.
     - ``on_log``: gets every line of what is going on (what was said, tasks, status).
       The lines are safe to print. ``None`` keeps it quiet.
     """
@@ -74,6 +77,7 @@ class VoiceAddon:
         share_key_with_agent: bool = False,
         agent_log: bool | str | os.PathLike | None = True,
         agent_auth: str | None = None,
+        context: str | None = None,
     ) -> None:
         self.agent = None if isinstance(agent, (str, list, tuple)) else agent
         if self.agent is not None:
@@ -83,6 +87,7 @@ class VoiceAddon:
             if not self.command:
                 raise ValueError("agent is empty: give the command that starts the ACP agent.")
         self.audio = audio
+        self.context = context
         if provider is None or isinstance(provider, str):
             provider = providers.make(provider)
         self.provider = provider
@@ -199,6 +204,7 @@ class VoiceAddon:
             log=self._log,
             backchannel_sound=await _backchannel(self.provider, engine),
             transcriber=transcriber,
+            context=self.context,
         )
 
         async def ticker() -> None:
