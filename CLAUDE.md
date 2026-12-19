@@ -246,14 +246,15 @@ over stdio.
 Official SDKs exist for Python, TypeScript, Rust, Java and Kotlin. Check the Python
 SDK before building on it.
 
-### Before the first release
+### Releases
 
-A demo recording for the README, version 0.1.0, and on PyPI a trusted publisher for
-`.github/workflows/publish.yml` plus a `pypi` environment in the repo settings. CI
+0.1.0 is on PyPI since 2026-12-19 (`pip install voice-addon`). A release is published
+by a GitHub release: `publish.yml` builds, tests and uploads it through trusted
+publishing (the `pypi` environment; no token). Still to do: a demo recording for the
+README. CI
 (`ci.yml`: ruff and tests on Python 3.11 to 3.13 on Ubuntu, and 3.12 on macOS) is in
 since 2026-12-19. The repo is public since 2026-12-19 (history checked first: no keys,
-no `.env`, no private paths or names). The name `voice-addon` was free on PyPI on
-2026-12-19 (no project under it or its spellings `voice_addon`, `voiceaddon`).
+no `.env`, no private paths or names). 
 
 ### Still open, decide along the way
 
