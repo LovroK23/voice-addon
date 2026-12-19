@@ -179,8 +179,16 @@ after the call ends, because the harness has its own memory.
     turn sound finished too early, so the delay stays at its default.
   - A task: the turn ended 0.83 s after the speech (Gemini 0.81 s).
   - A barge-in with "Stop." 3 s into a story: cut after 3.2 s heard, the reply
-    trimmed, the next answer right. The cut came 0.9 to 1.2 s after the word began
-    (Gemini 0.46 s), because Whisper's words come later than Gemini's.
+    trimmed, the next answer right. What the user hears is the same with both
+    providers: playback pauses 0.37 s after they start talking (200 ms of speech).
+    Only the decision (drop the reply, or resume after "yeah") waits for words, and
+    OpenAI's come about 0.4 s after Gemini's. First word after the speech began, same
+    recording: "Stop." Gemini 1.1 s, `gpt-live-transcribe` 1.4 s,
+    `gpt-realtime-whisper` 1.5 s; "I want you to..." 0.64, 1.1 and 1.0 s.
+    Committing sooner (100 or 250 ms of quiet instead of 600) does not bring the
+    first word sooner, and it puts full stops mid-sentence ("look at the road
+    readme."), so it stays at 600 ms. The one lever is a transcriber from another
+    provider (OpenAI voice, Gemini words); decided 2026-12-19 to leave it.
   - The SDK path with Claude Code and echo cancellation answered; the "mm-hm" in
     `marin` came out at 0.36 s.
   Two fixes came from it. The model talked before a tool call and again after its
