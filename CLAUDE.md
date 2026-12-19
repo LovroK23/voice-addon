@@ -77,7 +77,7 @@ Implemented in `src/voice_addon/turn_taking.py`, with tests.
 question or small talk) or hands the work to the harness. When it hands work off, it
 acknowledges at once ("Sure, on it."), then stays quiet until the task is done and
 tells the result briefly. If the harness needs an answer from the user, it asks right
-away. There are no progress updates for now.
+away. A long task gets a short "still working" now and then (see Long tasks below).
 
 **Interruptions: real or backchannel?** This applies when the user makes a sound while
 the add-on is speaking.
@@ -229,5 +229,5 @@ SDK before building on it.
 
 ### Still open, decide along the way
 
-Several tasks at once, audio (echo, headphones, push-to-talk fallback), latency
-targets, language and voice, and how to measure that it feels natural.
+Several tasks at once, a push-to-talk fallback, latency targets, language and voice,
+and how to measure that it feels natural.

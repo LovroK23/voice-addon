@@ -6,9 +6,24 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [{ name = "Lovro Kotnik" }]
+keywords = ["voice", "agent", "acp", "agent-client-protocol", "speech", "gemini"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Software Development",
+]
 dependencies = [
     "agent-client-protocol>=1.1,<2",
 ]
+
+[project.urls]
+Homepage = "https://github.com/LovroK23/voice-addon"
+Issues = "https://github.com/LovroK23/voice-addon/issues"
 
 [project.scripts]
 voice-addon = "voice_addon.cli:main"

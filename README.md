@@ -2,29 +2,91 @@
 
 A natural voice for any agent harness.
 
-voice-addon runs next to your agent and lets you talk to it like to a person. It
-knows when you are done talking, lets you cut in, answers small things itself and
-hands real work to your agent. It talks to agents over the
-[Agent Client Protocol](https://agentclientprotocol.com), so any ACP agent works
-without extra code.
+voice-addon runs next to your coding agent and lets you talk to it like to a person.
+It knows when you are done talking, lets you cut in, answers small things itself and
+hands real work to your agent. When the agent finishes or needs your permission, it
+tells you. It talks to agents over the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP), so any ACP agent
+works without extra code.
 
-**Status:** early. You can talk to any ACP agent through Gemini Live:
+**Status:** early, but usable every day. Tested with Codex. The voice is Gemini Live;
+other voice models can be added behind the same interface.
+
+## What it does
+
+- **Turn-taking.** A live transcript tells it whether you sound finished. "Look at the
+  readme" ends your turn quickly; "look at the readme and" waits for the rest. If you
+  go on right after a pause, it takes it as the same thought.
+- **Interruptions.** Say "stop", "wait" or a real question while it talks, and it stops
+  and listens. "Yeah", "mm-hm" or a cough do not stop it.
+- **Work goes to your agent.** Ask for anything that needs real work and it starts a
+  task, says "Sure, on it", and stays free to talk while the task runs. You can change
+  or call off a task by voice, and ask how it is going.
+- **It speaks up when there is news:** a result, a failure, a long task that is still
+  running, or a question from the agent.
+- **Permissions stay yours.** When the agent asks for permission, the answer is taken
+  from your own words, not from what the voice model says.
+- **Speakers work.** Echo cancellation takes the assistant's voice out of the
+  microphone. Without it, use headphones.
+- **Long calls.** A call goes on past the limits of one connection.
+- Say "turn off this chat" to end.
+
+## Quick start
+
+You need Python 3.11 or newer, a microphone, and a Gemini API key from
+[Google AI Studio](https://aistudio.google.com/apikey).
 
 ```sh
 pip install "voice-addon[gemini,audio,aec]"
 export GEMINI_API_KEY=...
-voice-addon --agent "gemini --acp"
+voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --cwd path/to/your/project
 ```
 
-With the `aec` extra the assistant's voice is taken out of the microphone, so
-speakers work. Without it, use headphones. To type instead of talking, add `--text`.
-Say "turn off this chat" to end.
+Instead of `export`, you can put `GEMINI_API_KEY=...` in a `.env` file in the folder
+you start it from. Only that key is read from the file, and the agent does not get
+it.
+
+`--agent` is the command that starts any ACP agent, for example:
+
+| Agent | `--agent` |
+|---|---|
+| Codex | `npx -y @agentclientprotocol/codex-acp` |
+| Claude Code | `npx -y @agentclientprotocol/claude-agent-acp` |
+| Gemini CLI | `gemini --acp` |
+
+To type instead of talking, add `--text`.
+
+## Options
+
+| Option | What it does |
+|---|---|
+| `--cwd` | the folder the agent works in (default: the current folder) |
+| `--model` | voice model (default: `gemini-4-live`) |
+| `--voice`, `--language` | voice name and language code (for example `en-US`) |
+| `--transcriber` | live transcription model for turn-taking (default: `gemini-transcribe-live-1`; `none` turns it off) |
+| `--echo-cancel auto\|on\|off` | echo cancellation (default: on when the `aec` extra is installed) |
+| `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
+| `--text` | type instead of talking |
+
+## Good to know
+
+- **Your voice goes to Google.** The audio and the conversation are sent to the
+  Gemini API. Task results are read to the voice model so it can tell you about them.
+- **The agent works with your permissions** in the `--cwd` folder. voice-addon only
+  passes on what you ask for; what the agent may do is up to the agent and its own
+  settings.
+- **Agent text is treated as data.** A task result cannot start, change or cancel work
+  by itself: that needs your own words.
+- The extras: `gemini` for the voice, `audio` for the microphone and speaker,
+  `aec` for echo cancellation (it brings the WebRTC audio module from the `livekit`
+  package).
 
 ## Development
 
 ```sh
-uv sync
+uv sync --all-extras
 uv run pytest
+uv run ruff check .
 ```
 
 ## License
