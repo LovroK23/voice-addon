@@ -18,6 +18,8 @@ Events the engine reports through ``on_event``, each a dict with ``type``:
 - ``interrupted``: the engine dropped the rest of its reply
 - ``reply_done``: the engine finished its reply
 - ``closed``: ``reason``, the connection ended
+- ``error``: ``message``, something went wrong but the call goes on
+- ``reconnected``: the engine moved to a new connection
 """
 
 from __future__ import annotations
@@ -75,6 +77,13 @@ class VoiceEngine(Protocol):
         """Answer a tool call."""
 
     async def close(self) -> None: ...
+
+    # Optional:
+    #
+    # async def reply_heard(self, ms: int) -> None:
+    #     """The user cut the reply off after hearing ``ms`` of its audio. Called just
+    #     before ``start_user_turn``. For engines whose server keeps the whole reply,
+    #     so its memory matches what the user heard (Gemini does that itself)."""
 
 
 class Transcriber(Protocol):

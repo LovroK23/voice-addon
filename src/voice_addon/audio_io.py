@@ -182,3 +182,38 @@ def soften(pcm: bytes, rate: int, peak: int = 6000, floor: int = 400, fade_ms: i
         edge = min(1.0, i / fade, (n - 1 - i) / fade)
         out.append(int(x * peak / top * edge))
     return out.tobytes()
+
+
+class Resampler:
+    """Changes the sample rate of a stream of 16-bit mono chunks (linear).
+
+    It keeps its place between chunks, so chunk edges leave no clicks, and a stream
+    cut into chunks comes out the same as in one piece. For a voice model that takes
+    another rate than the microphone, such as 16 kHz to 24 kHz.
+    """
+
+    def __init__(self, src_rate: int, dst_rate: int) -> None:
+        from math import gcd
+
+        div = gcd(src_rate, dst_rate)
+        self.src, self.dst = src_rate // div, dst_rate // div
+        self._pos = 0  # where the next output sample lies, in 1/dst of an input sample
+        self._tail: list[int] = []  # the last input sample of the previous chunk
+
+    def __call__(self, pcm: bytes) -> bytes:
+        import array
+
+        chunk = array.array("h")
+        chunk.frombytes(pcm[: len(pcm) // 2 * 2])
+        if self.src == self.dst:
+            return chunk.tobytes()
+        buf = self._tail + chunk.tolist()
+        out = array.array("h")
+        pos, end = self._pos, (len(buf) - 1) * self.dst
+        while pos < end:
+            i, rest = divmod(pos, self.dst)
+            out.append(buf[i] + (buf[i + 1] - buf[i]) * rest // self.dst)
+            pos += self.src
+        if buf:
+            self._tail, self._pos = [buf[-1]], pos - end
+        return out.tobytes()

@@ -245,7 +245,7 @@ def test_soften_trims_fades_and_lowers():
 
 
 def test_backchannel_text_check():
-    from voice_addon.gemini import _BACKCHANNEL_TEXT
+    from voice_addon.backchannel import LISTENING_SOUND as _BACKCHANNEL_TEXT
 
     for ok in ("Mm-hm.", "mhm", "Uh-huh!", "Hmm."):
         assert _BACKCHANNEL_TEXT.fullmatch(ok)

@@ -154,6 +154,29 @@ after the call ends, because the harness has its own memory.
   provider from another package is found the same way. No name given: the only
   installed one; none or several: a clear error. `--provider`, `--list-providers`.
   Tested with a provider that is not Gemini (`tests/test_addon.py`).
+- **Second provider: OpenAI** (`openai_realtime.py`, class `OpenAI`, extra `openai`,
+  `OPENAI_API_KEY`; built 2026-12-19 from the docs at developers.openai.com, read that
+  day). Realtime API over WebSocket with the `openai` SDK (`client.realtime.connect`),
+  default model `gpt-realtime-2.1`, voice `marin`. Server turn detection off
+  (`turn_detection: null`): `end_user_turn` commits the buffer and sends
+  `response.create`; one response at a time, a later request waits for
+  `response.done`. Audio is PCM 24 kHz only, so the mic stays at 16 kHz (echo
+  cancellation works there) and `audio_io.Resampler` converts. Tool calls are answered
+  at once with `function_call_output` (docs show no async tools for Realtime; ours
+  return straight away anyway). Its server keeps the whole reply after a barge-in, so
+  the core got an optional engine hook, `reply_heard(ms)`: the conversation tells
+  the engine how much was played, and the engine sends `response.cancel` and
+  `conversation.item.truncate`. Live words: a separate transcription session
+  (`intent=transcription`, `gpt-live-transcribe`, no turn detection), committed by
+  our own VAD after 0.6 s of quiet. A session lasts at most 60 minutes and cannot be
+  resumed. Not tried live yet: the account had no credit
+  (`insufficient_quota.credit_balance_exhausted`) on 2026-12-19.
+  The "mm-hm" maker is generic now (`backchannel.py`, `ask_for_backchannel`), and the
+  `error` engine event is logged.
+- OpenAI also has **GPT-Live** (`gpt-live-1.2`, `v1/live/sessions`): full duplex,
+  the server does turn-taking and barge-in itself, and work can be delegated to a
+  client backend. It does not fit the current contract, where our core owns turns;
+  supporting it means a mode in which the provider owns the conversation. Later.
 - **Voice engine** (`voice.py`, `VoiceEngine`): `connect`, `send_audio`,
   `start_user_turn` (also cuts off a reply), `end_user_turn`, `say(text)`,
   `deliver_result(call, result, when)`, `close`. Events: `audio`, `user_transcript`,

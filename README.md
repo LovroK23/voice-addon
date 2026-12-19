@@ -10,7 +10,7 @@ tells you. It talks to agents over the
 works without extra code.
 
 **Status:** early, but usable every day. Tested with Codex, Claude Code and Gemini CLI.
-The voice comes from a provider you pick. Gemini is the first; adding another is one
+The voice comes from a provider you pick: Gemini or OpenAI. Adding another is one
 small adapter (see [Voice providers](#voice-providers)).
 
 ## What it does
@@ -44,7 +44,9 @@ voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --cwd path/to/your/p
 ```
 
 `pip install voice-addon` alone gives the core (ACP, microphone and speaker, echo
-cancellation) without a voice provider; the extra in brackets adds one.
+cancellation) without a voice provider; the extra in brackets adds one. For OpenAI:
+`pip install "voice-addon[openai]"` and `export OPENAI_API_KEY=...`. With more than one
+installed, pick with `--provider gemini` or `--provider openai`.
 
 `--agent` is the command that starts any ACP agent, for example:
 
@@ -109,6 +111,10 @@ match the options below (`echo_cancel`, `input_device`, `output_device`, `agent_
 | Provider | Install | Key |
 |---|---|---|
 | Gemini (Gemini Live, live transcription) | `pip install "voice-addon[gemini]"` | `GEMINI_API_KEY` |
+| OpenAI (Realtime API, `gpt-realtime-2.1`, live transcription) | `pip install "voice-addon[openai]"` | `OPENAI_API_KEY` |
+
+With OpenAI, one call lasts at most 60 minutes: the Realtime API cannot resume a
+session.
 
 The core only knows a small contract, and each provider is an adapter that turns its
 own API into it. Turn-taking, interruptions, tasks, permissions and memory stay the
@@ -132,8 +138,13 @@ same whichever provider speaks. To add a provider:
 
    It then works as `--provider myvoice`, or `VoiceAddon(agent, provider=MyVoice(...))`.
 
-`src/voice_addon/gemini.py` is the example to follow, and `tests/test_addon.py` runs
-the whole call with a provider that is not Gemini.
+`src/voice_addon/gemini.py` and `src/voice_addon/openai_realtime.py` are the examples
+to follow, and `tests/test_addon.py` runs the whole call with a made-up provider. An
+engine whose server keeps the whole reply after a barge-in (OpenAI does) also offers
+`reply_heard(ms)`, so it can trim the reply to what the user heard. If the API takes
+another sample rate than the microphone's 16 kHz, `voice_addon.audio_io.Resampler`
+converts it, and `voice_addon.backchannel.ask_for_backchannel` makes the "mm-hm"
+with any engine.
 
 ## Good to know
 

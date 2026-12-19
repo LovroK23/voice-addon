@@ -877,3 +877,24 @@ def test_list_tasks_tells_the_latest_step():
         assert "Reading app.log" in task["latest_step"]
 
     run(go())
+
+
+def test_an_engine_that_keeps_the_reply_is_told_how_much_was_heard():
+    class TrimmingEngine(FakeEngine):
+        async def reply_heard(self, ms):
+            self.calls.append(("heard", ms))
+
+    async def go():
+        d = Driver()
+        d.engine = TrimmingEngine()
+        d.talk.engine = d.engine
+        await d.start()
+        await d.assistant_says(text="one two three four five six seven eight", ms=4000)
+        await d.run(QUIET, 1000)
+        await d.run(LOUD, 700)
+        kinds = [c[0] for c in d.engine.calls]
+        assert kinds.index("heard") < kinds.index("start")
+        heard = next(c[1] for c in d.engine.calls if c[0] == "heard")
+        assert 900 <= heard <= 1400  # a second, and the moment before it paused
+
+    run(go())

@@ -34,10 +34,14 @@ voice-addon = "voice_addon.cli:main"
 
 [project.entry-points."voice_addon.providers"]
 gemini = "voice_addon.gemini:Gemini"
+openai = "voice_addon.openai_realtime:OpenAI"
 
 [project.optional-dependencies]
 gemini = [
     "google-genai>=1.50",
+]
+openai = [
+    "openai[realtime]>=3.70",
 ]
 # In the core since 0.2.0; kept empty so older install lines still work.
 audio = []

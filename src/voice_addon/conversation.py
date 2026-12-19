@@ -483,12 +483,23 @@ class Conversation:
 
     async def _interrupt(self, now: float) -> None:
         self.log(f"(interrupted: {self._live_text() or 'by voice'})")
+        heard = self._heard_ms()
         self._cut_reply()
         self.speaker.clear()
+        if heard is not None and hasattr(self.engine, "reply_heard"):
+            # Engines whose server keeps the whole reply trim it to what was heard.
+            await self.engine.reply_heard(heard)
         self.replying = False
         frames, self._paused = self._barge or [], False
         await self._start_turn(self._barge_start, frames)
         self._barge = None
+
+    def _heard_ms(self) -> int | None:
+        """How much of the latest reply the user heard, or None if there is none."""
+        if not self._reply or self._reply.get("cut"):
+            return None
+        played = max(0, self.speaker.played - self._reply_offset)
+        return int(played / 2 / self.engine.output_rate * 1000)
 
     def _cut_reply(self) -> None:
         """Keep only the part of the reply the user heard."""
@@ -564,6 +575,8 @@ class Conversation:
             await self._run_tool(event["call"])
         elif kind == "reconnected":
             self.log("(voice reconnected)")
+        elif kind == "error":
+            self.log(f"(voice error: {event.get('message', '')})")
         elif kind == "closed":
             self.closed = event.get("reason") or "closed"
             self.log(f"(voice engine closed: {self.closed})")
