@@ -1,7 +1,7 @@
 """Microphone and speaker, through sounddevice (PortAudio).
 
-Install with ``pip install "voice-addon[audio]"``. Without echo cancellation
-(``voice-addon[aec]``, see ``echo.py``) use headphones, or the assistant hears itself.
+Uses sounddevice. Without echo cancellation (see ``echo.py``) use headphones, or the
+assistant hears itself.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ def _sounddevice():
     try:
         import sounddevice
     except ImportError as exc:  # pragma: no cover - depends on the install
-        raise RuntimeError('Audio needs the extra: pip install "voice-addon[audio]"') from exc
+        raise RuntimeError("Audio needs sounddevice: pip install sounddevice") from exc
     return sounddevice
 
 

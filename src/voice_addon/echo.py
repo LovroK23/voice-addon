@@ -1,7 +1,7 @@
 """Echo cancellation, so the assistant does not hear itself from the speakers.
 
-Install with ``pip install "voice-addon[aec]"``. It uses the WebRTC audio processing
-module from the ``livekit`` package (Apache-2.0). The speaker hands it every block it
+It uses the WebRTC audio processing module from the ``livekit`` package
+(Apache-2.0). The speaker hands it every block it
 plays (the far end), the microphone runs every block it hears through it (the near
 end), and it takes out what came from the speaker.
 
@@ -19,9 +19,7 @@ def _livekit():
     try:
         from livekit import rtc
     except ImportError as exc:
-        raise RuntimeError(
-            'Echo cancellation needs the extra: pip install "voice-addon[aec]"'
-        ) from exc
+        raise RuntimeError("Echo cancellation needs livekit: pip install livekit") from exc
     return rtc
 
 

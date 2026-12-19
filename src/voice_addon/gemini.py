@@ -1,6 +1,6 @@
 """Gemini Live as the voice engine.
 
-Install with ``pip install "voice-addon[gemini]"`` and set ``GEMINI_API_KEY``.
+Needs ``GEMINI_API_KEY``.
 
 - Gemini's own activity detection is off. Our turn-taking sends
   ``activity_start`` / ``activity_end``, and ``activity_start`` cuts off a reply.
@@ -31,7 +31,7 @@ def _genai():
         from google import genai
         from google.genai import types
     except ImportError as exc:  # pragma: no cover - depends on the install
-        raise RuntimeError('Gemini needs the extra: pip install "voice-addon[gemini]"') from exc
+        raise RuntimeError("Gemini needs google-genai: pip install google-genai") from exc
     return genai, types
 
 

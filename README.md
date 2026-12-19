@@ -37,7 +37,7 @@ You need Python 3.11 or newer, a microphone, and a Gemini API key from
 [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```sh
-pip install "voice-addon[gemini,audio,aec]"
+pip install voice-addon
 export GEMINI_API_KEY=...
 voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --cwd path/to/your/project
 ```
@@ -88,7 +88,7 @@ same key itself, pass `share_key_with_agent=True` (`--share-key` on the command 
 | `--model` | voice model (default: `gemini-4-live`) |
 | `--voice`, `--language` | voice name and language code (for example `en-US`) |
 | `--transcriber` | live transcription model for turn-taking (default: `gemini-transcribe-live-1`; `none` turns it off) |
-| `--echo-cancel auto\|on\|off` | echo cancellation (default: on when the `aec` extra is installed) |
+| `--echo-cancel auto\|on\|off` | echo cancellation (default: on when it is available) |
 | `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
 | `--agent-log` | file for the agent's own messages (default: `~/.cache/voice-addon/agent.log`; `-` shows them in the terminal, `none` drops them) |
 | `--agent-auth` | the login method the agent should use, by the id it offers over ACP |
@@ -104,14 +104,13 @@ same key itself, pass `share_key_with_agent=True` (`--share-key` on the command 
   settings.
 - **Agent text is treated as data.** A task result cannot start, change or cancel work
   by itself: that needs your own words.
-- The extras: `gemini` for the voice, `audio` for the microphone and speaker,
-  `aec` for echo cancellation (it brings the WebRTC audio module from the `livekit`
-  package).
+- On Linux, the microphone and speaker need PortAudio (`sudo apt install
+  libportaudio2` on Debian and Ubuntu). macOS and Windows need nothing extra.
 
 ## Development
 
 ```sh
-uv sync --all-extras
+uv sync
 uv run pytest
 uv run ruff check .
 ```

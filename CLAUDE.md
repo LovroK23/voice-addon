@@ -75,8 +75,9 @@ message as if a stranger will read it.
   parses options and calls it (plus the `--text` loop). Tested with fakes in
   `tests/test_addon.py`.
 - `src/voice_addon/conversation.py` is the voice loop, tested with a fake engine,
-  speaker and clock in `tests/test_conversation.py`. `uv sync --all-extras` installs
-  the Gemini and audio extras.
+  speaker and clock in `tests/test_conversation.py`. Gemini, audio and echo
+  cancellation are normal dependencies since 0.1.1 (2026-12-19), so `pip install
+  voice-addon` is enough; the old extra names stay, empty, so older install lines work.
 
 ## Design (settled 2026-12-18)
 
@@ -169,9 +170,9 @@ after the call ends, because the harness has its own memory.
   600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter
   resumes. The user must be twice as loud as usual while it talks (1.5 times with echo
   cancellation), so its own echo is not taken for the user.
-- **Echo cancellation** (`echo.py`, extra `aec`, `--echo-cancel auto|on|off`): the
+- **Echo cancellation** (`echo.py`, `--echo-cancel auto|on|off`): the
   WebRTC audio processing module from `livekit` (Apache-2.0; it brings numpy and
-  protobuf, so it stays an extra). The speaker hands it every block it plays, the mic
+  protobuf). The speaker hands it every block it plays, the mic
   runs every block through it on the audio thread, with a lock between them; the delay
   hint is both device latencies plus one block, and it finds the exact delay itself.
   Checked 2026-12-19 on a simulated room echo (70 ms, two reflections): the echo fell
@@ -183,13 +184,13 @@ after the call ends, because the harness has its own memory.
   listening sound and that it lasts 0.2 to 1.5 s, trims and lowers it (`soften`, peak
   6000) and keeps it in `~/.cache/voice-addon/` per model and voice. If anything
   fails, a hum made in code is used. Checked 2026-12-19: 1.7 s the first time.
-- **First voice engine: Gemini Live** (`gemini.py`, extra `[gemini]`). Default model
+- **First voice engine: Gemini Live** (`gemini.py`). Default model
   `gemini-4-live` (GA, async tools; `gemini-live-1` is not open to every key). Its own activity detection is off, our
   turn-taking sends `activity_start`/`activity_end`. Input and output transcription
   on. Tools are `NON_BLOCKING`; results go back with `SILENT` or `WHEN_IDLE`. Notes
   go in with `send_client_content`. Docs checked 2026-12-18; the
   docs now live under aistudio.google.com/docs/live-api.
-- Audio (`audio_io.py`, extra `[audio]`): sounddevice, 16 kHz in, 24 kHz out, 20 ms
+- Audio (`audio_io.py`): sounddevice, 16 kHz in, 24 kHz out, 20 ms
   frames. VAD (`vad.py`): energy with an adaptive floor, no dependencies.
 - Tried with a real key on 2026-12-18, a recorded question instead of the microphone:
   Gemini heard it and answered. The Live API needs `api_version="v1beta"`.

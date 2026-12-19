@@ -38,7 +38,7 @@ class VoiceAddon:
     - ``cwd``: the folder the agent works in (default: the current folder).
     - ``transcriber``: the live transcription model for turn-taking; ``None`` turns it
       off (turns then end on pauses alone).
-    - ``echo_cancel``: ``True``, ``False``, or ``None`` for "when the aec extra is
+    - ``echo_cancel``: ``True``, ``False``, or ``None`` for "when echo cancellation is
       installed".
     - ``agent_log``: where the agent's own messages (its stderr) go, so they do not
       mix with the conversation: ``True`` for ``~/.cache/voice-addon/agent.log``, a
@@ -208,10 +208,7 @@ class VoiceAddon:
                 canceller.set_delay((speaker.latency + mic.latency) * 1000 + 20)
                 self._log("Listening. Echo cancellation is on.")
             else:
-                self._log(
-                    "Listening. Use headphones: echo cancellation is off "
-                    '(pip install "voice-addon[aec]").'
-                )
+                self._log("Listening. Use headphones: echo cancellation is off.")
             while talk.closed is None and not self._stop.is_set():
                 try:
                     pcm = await asyncio.wait_for(frames.get(), timeout=0.5)

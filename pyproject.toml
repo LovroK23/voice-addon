@@ -1,6 +1,6 @@
 [project]
 name = "voice-addon"
-version = "0.1.0"
+version = "0.1.1"
 description = "A natural voice for any agent harness, over the Agent Client Protocol."
 readme = "README.md"
 license = "MIT"
@@ -19,6 +19,9 @@ classifiers = [
 ]
 dependencies = [
     "agent-client-protocol>=1.1,<2",
+    "google-genai>=1.50",
+    "sounddevice>=0.5",
+    "livekit>=1.4",  # WebRTC echo cancellation, Apache-2.0
 ]
 
 [project.urls]
@@ -29,15 +32,10 @@ Issues = "https://github.com/LovroK23/voice-addon/issues"
 voice-addon = "voice_addon.cli:main"
 
 [project.optional-dependencies]
-gemini = [
-    "google-genai>=1.50",
-]
-audio = [
-    "sounddevice>=0.5",
-]
-aec = [
-    "livekit>=1.4",  # WebRTC echo cancellation, Apache-2.0
-]
+# Kept empty so older install lines such as voice-addon[gemini,audio,aec] still work.
+gemini = []
+audio = []
+aec = []
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]

@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=["auto", "on", "off"],
         default="auto",
         help="take the assistant's voice out of the microphone, so speakers work "
-        "(needs voice-addon[aec]; auto: on when it is installed)",
+        "(auto: on when it is available)",
     )
     parser.add_argument(
         "--share-key",
