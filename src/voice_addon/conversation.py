@@ -53,6 +53,8 @@ unclear which task they mean, or whether they mean a task at all, ask them.
 it." Do not say the same thing twice.
 - If the user interrupts you, stop and listen. Do not repeat what you already said \
 unless they ask.
+- When the user clearly asks to end this conversation or turn you off, call end_call, \
+then say a very short goodbye. A plain "thanks" or "okay" is not a request to end.
 """
 
 _TASK = {"task": {"type": "integer", "description": "The task number."}}
@@ -94,6 +96,21 @@ TOOLS = [
         {"type": "object", "properties": _TASK, "required": ["task"]},
     ),
     ToolSpec("list_tasks", "List the tasks and their status."),
+    ToolSpec(
+        "end_call",
+        "End this voice conversation and turn the voice off, when the user asks for it. "
+        "Running tasks stop too: if any are running, the result says so, and you must ask "
+        "the user and call again with confirm set once they agree.",
+        {
+            "type": "object",
+            "properties": {
+                "confirm": {
+                    "type": "boolean",
+                    "description": "The user agreed to stop the running tasks.",
+                }
+            },
+        },
+    ),
     ToolSpec(
         "task_details",
         "The full result of a task, for when the user wants more.",
@@ -189,6 +206,8 @@ class ConversationConfig:
     interrupt_after_long_ms: float = 1500  # with a transcriber, words decide; this is the cap
     barge_words_wait_ms: float = 700  # after a short sound, wait this long for its words
     fresh_ms: float = 250  # with a transcriber: how fresh words must be to end a turn
+    goodbye_wait_ms: float = 2500  # after end_call: wait this long for a goodbye to start
+    goodbye_max_ms: float = 10000  # after end_call: close by then whatever happens
     idle_gap_ms: float = 400  # quiet this long before it speaks up with a note
     reply_timeout_ms: float = 10000  # give up waiting for a reply to a note
     keepalive_ms: float = 30000  # send a little silence so the engine does not hang up
@@ -236,6 +255,9 @@ class Conversation:
         self.pending: list[Note] = []  # waiting to be said
         self.memory: list[dict] = []  # the conversation, cut to what was heard
         self.closed: str | None = None
+        self.ended = False  # the user ended the call
+        self._ending_at: float | None = None
+        self._goodbye_heard = False
 
         self._preroll: deque[bytes] = deque()
         self._barge: list[bytes] | None = None
@@ -340,7 +362,25 @@ class Conversation:
         await self._handle_turn_events()
         if self.replying and now - self._last_engine > self.config.reply_timeout_ms:
             self.replying = False
+        if self._ending_at is not None:
+            if self.closed is None:
+                self._finish_ending(now)
+            return
         await self._speak_up(now)
+
+    def _finish_ending(self, now: float) -> None:
+        """Close once the goodbye has been played, or after a short wait for it."""
+        cfg = self.config
+        waited = now - self._ending_at
+        quiet = not self.speaking
+        if (
+            waited >= cfg.goodbye_max_ms
+            or (quiet and self._goodbye_heard)
+            or (quiet and waited >= cfg.goodbye_wait_ms)
+        ):
+            self.ended = True
+            self.closed = "ended by the user"
+            self.log("(call ended)")
 
     # ---------- turns ----------
 
@@ -482,6 +522,8 @@ class Conversation:
             if self._reply is None or self._reply.get("done"):
                 self._new_reply()
             self.replying = True
+            if self._ending_at is not None:
+                self._goodbye_heard = True  # the goodbye is being said
             self._reply_bytes += len(event["pcm"])
             self.speaker.play(event["pcm"])
         elif kind == "reply_transcript":
@@ -545,7 +587,7 @@ class Conversation:
         args = call.args or {}
         # Work starts or changes only on the user's word, never because of a note.
         user_asked = self._turn_id > 0 and self._last_turn_end >= self._last_note_at
-        if call.name in ("start_task", "change_task", "cancel_task") and not user_asked:
+        if call.name in ("start_task", "change_task", "cancel_task", "end_call") and not user_asked:
             raise LookupError(
                 "The user has not asked for this since the last task update. "
                 "Ask the user to confirm in their own words first."
@@ -574,6 +616,22 @@ class Conversation:
                     for t in self.harness.tasks()
                 ]
             }
+        if call.name == "end_call":
+            running = [
+                self._number(t.id)
+                for t in self.harness.tasks()
+                if t.status in ("running", "needs_you")
+            ]
+            if running and not args.get("confirm"):
+                numbers = ", ".join(str(n) for n in running)
+                return {
+                    "status": "not ended",
+                    "say": f"Task {numbers} is still running and would stop. "
+                    "Ask the user whether to end anyway.",
+                }
+            self._ending_at = self.clock()
+            self._goodbye_heard = False
+            return {"status": "ending", "say": "Say a very short goodbye."}
         if call.name == "task_details":
             task = self._task_by_number(args.get("task"))
             return {

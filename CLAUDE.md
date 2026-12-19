@@ -124,16 +124,21 @@ after the call ends, because the harness has its own memory.
   `answer(question_id, reply)`, `questions`, `tasks`. Events: progress, question,
   result, failed.
 - **The loop** (`conversation.py`, `Conversation`) joins them, provider-free. The voice
-  model gets six tools: `start_task`, `change_task`, `cancel_task`, `answer_question`,
-  `list_tasks`, `task_details`. Results and questions wait in a queue and are said
-  when the line is quiet, questions first.
+  model gets seven tools: `start_task`, `change_task`, `cancel_task`, `answer_question`,
+  `list_tasks`, `task_details`, `end_call`. Results and questions wait in a queue and
+  are said when the line is quiet, questions first.
+- **Ending the call by voice** (`end_call`): the program says goodbye and exits (code
+  0). It needs the user's own words like the task tools. If tasks are still running,
+  the first call only says so; the model asks, and once the user agrees it calls
+  again with `confirm`. The call closes when the goodbye's audio has played, or after
+  2.5 s without one, or after 10 s at most.
 - **Permission answers come from the user's own words**, the transcript of the first
   turn after the question was put to them, never from text the voice model writes.
   Only one question is out with the user at a time, and one thing the user says
   answers one question, once.
 - **Agent text is data.** Results and questions from the harness go to the voice model
-  inside a `<task-output-…>` tag with a random name, with brackets and tags removed. `start_task`, `change_task`
-  and `cancel_task` only run when the user spoke after the last note, so a result
+  inside a `<task-output-…>` tag with a random name, with brackets and tags removed. `start_task`, `change_task`,
+  `cancel_task` and `end_call` only run when the user spoke after the last note, so a result
   cannot start work by itself. `task_details` and `list_tasks` count as notes too.
 - **Interruptions, first version:** speech of 200 ms while it talks pauses playback,
   600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter

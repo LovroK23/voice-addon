@@ -726,3 +726,60 @@ def test_a_dead_transcriber_falls_back_to_pauses():
         assert d.talk.transcriber is None
 
     run(go())
+
+
+# ---------- ending the call ----------
+
+
+def test_end_call_closes_after_the_goodbye():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("turn yourself off")
+        await d.tool("end_call")
+        assert d.engine.results()[-1][1]["status"] == "ending"
+        await d.engine_event(type="reply_done")  # the turn with the tool call ends first
+        await d.run(QUIET, 200)
+        assert d.talk.closed is None  # waits for the goodbye
+        await d.assistant_says("Bye!", ms=500)
+        await d.run(QUIET, 200)
+        assert d.talk.closed is None  # still saying goodbye
+        await d.engine_event(type="reply_done")
+        d.speaker.advance(10**9)  # the goodbye has played
+        await d.run(QUIET, 100)
+        assert d.talk.ended and d.talk.closed == "ended by the user"
+        assert d.lines.count("(call ended)") == 1
+
+    run(go())
+
+
+def test_end_call_closes_even_without_a_goodbye():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("stop the chat")
+        await d.tool("end_call")
+        await d.run(QUIET, 3000)
+        assert d.talk.ended
+
+    run(go())
+
+
+def test_end_call_needs_the_user_and_asks_about_running_tasks():
+    async def go():
+        d = await Driver().start()
+        await d.tool("end_call")  # nobody asked
+        assert "error" in d.engine.results()[-1][1]
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.user_says("turn off")
+        await d.tool("end_call")
+        result = d.engine.results()[-1][1]
+        assert result["status"] == "not ended" and "Task 1" in result["say"]
+        await d.tool("end_call", confirm=True)  # the model may not confirm for the user
+        assert "error" in d.engine.results()[-1][1]
+        await d.user_says("yes, end it")
+        await d.tool("end_call", confirm=True)
+        assert d.engine.results()[-1][1]["status"] == "ending"
+        await d.run(QUIET, 3000)
+        assert d.talk.ended
+
+    run(go())

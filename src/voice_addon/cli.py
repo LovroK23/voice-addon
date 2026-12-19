@@ -146,6 +146,9 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
             except TimeoutError:
                 continue
             await talk.mic_frame(pcm)
+        if talk.ended:
+            print("Bye.")
+            return 0
         return 1
     except (OSError, RuntimeError) as exc:
         print(f"Could not start: {safe(exc)}", file=sys.stderr)
