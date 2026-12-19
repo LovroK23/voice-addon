@@ -210,6 +210,27 @@ def test_run_wires_the_parts_and_stop_ends_it(fakes):
     asyncio.run(go())
 
 
+def test_an_engine_with_its_own_transcriber_keeps_it(fakes):
+    class Paired(FakeProvider):
+        def engine(self):
+            engine = FakeEngine()
+            engine.own_transcriber = FakeTranscriber()
+            return engine
+
+        def transcriber(self):
+            raise AssertionError("the engine's own transcriber is used")
+
+    async def go():
+        addon = VoiceAddon(["agent"], provider=Paired(), echo_cancel=False, on_log=None)
+        running = asyncio.create_task(addon.run_async())
+        await asyncio.sleep(0.05)
+        assert made["transcriber"] is made["engine"].own_transcriber
+        addon.stop()
+        await asyncio.wait_for(running, 2)
+
+    asyncio.run(go())
+
+
 def test_the_call_ends_when_the_voice_engine_closes(fakes):
     async def go():
         addon = VoiceAddon(
@@ -394,6 +415,7 @@ def test_the_core_imports_no_provider_sdk():
         "import sys\n"
         "import voice_addon, voice_addon.addon, voice_addon.cli, voice_addon.conversation\n"
         "import voice_addon.harness, voice_addon.providers, voice_addon.turn_taking\n"
+        "import voice_addon.cascade\n"
         "voice_addon.providers.names()\n"
         "print(sorted(m for m in sys.modules if m.split('.')[0] in ('google', 'openai')))\n"
     )

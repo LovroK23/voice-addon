@@ -150,6 +150,39 @@ command: a session per task, `session/update` for progress and
 With OpenAI, one call lasts at most 60 minutes: the Realtime API cannot resume a
 session.
 
+### A voice made of parts
+
+Instead of one speech-to-speech model, a voice can be put together from speech to
+text, a fast text model and text to speech, each from any company:
+
+```python
+from voice_addon import Cascade, VoiceAddon
+from voice_addon.gemini import GeminiChat
+from voice_addon.soniox import SonioxSTT, SonioxTTS
+
+voice = Cascade(
+    stt=SonioxSTT(api_key=soniox_key, language="sl-SI"),
+    chat=GeminiChat(api_key=gemini_key),
+    tts=SonioxTTS(api_key=soniox_key, voice="Adrian"),
+    language="sl-SI",
+)
+VoiceAddon(agent, provider=voice).run()
+```
+
+| Part | Adapter | Install | Key |
+|---|---|---|---|
+| Speech to text | `soniox.SonioxSTT` (`stt-rt-v6`) | `pip install "voice-addon[soniox]"` | `SONIOX_API_KEY` |
+| Text model | `gemini.GeminiChat` (`gemini-3.5-flash-lite`) | `pip install "voice-addon[gemini]"` | `GEMINI_API_KEY` |
+| Text model | `openai_chat.OpenAIChat` (`gpt-5.4-mini`) | `pip install "voice-addon[openai]"` | `OPENAI_API_KEY` |
+| Text to speech | `soniox.SonioxTTS` (`tts-rt-v2`) | `pip install "voice-addon[soniox]"` | `SONIOX_API_KEY` |
+
+Turn-taking, interruptions and tasks work as with any provider: the speech-to-text
+stream is the live transcriber, and the text model gets the same tools. The answer is
+spoken while the text model still writes it, and after a barge-in only the part the
+user heard is kept. The voice answers in the language the transcriber hears, or in
+`language` until it has heard one. A part is a small class (`voice.SpeechToText`,
+`voice.ChatModel`, `voice.TextToSpeech`), so another company's is easy to add.
+
 The core only knows a small contract, and each provider is an adapter that turns its
 own API into it. Turn-taking, interruptions, tasks, permissions and memory stay the
 same whichever provider speaks. To add a provider:

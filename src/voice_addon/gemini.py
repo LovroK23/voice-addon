@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import importlib.util
 import os
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -497,3 +498,142 @@ class GeminiTranscriber:
             with contextlib.suppress(Exception):
                 await self._context.__aexit__(None, None, None)
             self._context = None
+
+
+# ---------- the text model of a voice made of parts ----------
+
+DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite"
+
+
+class GeminiChat:
+    """A Gemini text model for a voice made of parts (``voice.ChatModel``).
+
+    - ``api_key``: without it, ``GEMINI_API_KEY`` (or ``GOOGLE_API_KEY``).
+    - ``model``: a fast text model (default ``gemini-3.5-flash-lite``).
+    - ``thinking``: the thinking level, such as ``"minimal"`` (default) or ``"low"``;
+      ``None`` for the model's own.
+    """
+
+    name = "gemini"
+    key_variables = Gemini.key_variables
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        thinking: str | None = "minimal",
+    ) -> None:
+        self.api_key = api_key or next(
+            (os.environ[name] for name in self.key_variables if os.environ.get(name)), None
+        )
+        if not self.api_key:
+            raise ValueError("No Gemini API key: pass api_key, or set GEMINI_API_KEY.")
+        self.model = model or DEFAULT_CHAT_MODEL
+        self.thinking = thinking
+        self._client = None
+        # Gemini wants each function call back with the signature it came with.
+        self._signatures: dict[str, bytes] = {}
+
+    available = staticmethod(Gemini.available)
+
+    def _get_client(self):
+        if self._client is None:
+            genai, _ = _genai()
+            self._client = genai.Client(api_key=self.api_key)
+        return self._client
+
+    def config(self, instructions: str, tools: list[ToolSpec]):
+        _, types = _genai()
+        options: dict[str, Any] = {"system_instruction": instructions}
+        if tools:
+            options["tools"] = [
+                types.Tool(
+                    function_declarations=[
+                        types.FunctionDeclaration(
+                            name=t.name,
+                            description=t.description,
+                            parameters_json_schema=t.parameters,
+                        )
+                        for t in tools
+                    ]
+                )
+            ]
+            options["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                disable=True
+            )
+        if self.thinking:
+            options["thinking_config"] = types.ThinkingConfig(thinking_level=self.thinking)
+        return types.GenerateContentConfig(**options)
+
+    def contents(self, messages: list[dict[str, Any]]) -> list:
+        """Our messages as Gemini contents; tool results go back as the user's turn."""
+        _, types = _genai()
+        contents: list = []
+
+        def add(role: str, part) -> None:
+            if contents and contents[-1].role == role:
+                contents[-1].parts.append(part)
+            else:
+                contents.append(types.Content(role=role, parts=[part]))
+
+        for message in messages:
+            role = message["role"]
+            if role == "user":
+                add("user", types.Part(text=message["text"]))
+            elif role == "assistant":
+                if message.get("text"):
+                    add("model", types.Part(text=message["text"]))
+                for call in message.get("calls") or []:
+                    add(
+                        "model",
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id=call.id, name=call.name, args=call.args
+                            ),
+                            thought_signature=self._signatures.get(call.id),
+                        ),
+                    )
+            elif role == "tool":
+                call = message["call"]
+                add(
+                    "user",
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            id=call.id, name=call.name, response=message["result"]
+                        )
+                    ),
+                )
+        return contents
+
+    async def reply(self, instructions: str, messages: list[dict[str, Any]], tools: list[ToolSpec]):
+        stream = await self._get_client().aio.models.generate_content_stream(
+            model=self.model,
+            contents=self.contents(messages),
+            config=self.config(instructions, tools),
+        )
+        async for chunk in stream:
+            for event in self.events(chunk):
+                yield event
+
+    def events(self, chunk: Any) -> list[dict[str, Any]]:
+        """One streamed chunk as our chat events."""
+        events: list[dict[str, Any]] = []
+        for candidate in getattr(chunk, "candidates", None) or []:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                if getattr(part, "thought", False):
+                    continue
+                if part.function_call is not None:
+                    fc = part.function_call
+                    call = ToolCall(
+                        id=fc.id or f"call-{uuid.uuid4().hex[:12]}",
+                        name=fc.name or "",
+                        args=dict(fc.args or {}),
+                    )
+                    if getattr(part, "thought_signature", None):
+                        self._signatures[call.id] = part.thought_signature
+                    events.append({"type": "tool_call", "call": call})
+                elif part.text:
+                    events.append({"type": "text", "text": part.text})
+        return events

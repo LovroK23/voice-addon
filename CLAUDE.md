@@ -204,6 +204,59 @@ after the call ends, because the harness has its own memory.
   the server does turn-taking and barge-in itself, and work can be delegated to a
   client backend. It does not fit the current contract, where our core owns turns;
   supporting it means a mode in which the provider owns the conversation. Later.
+- **A voice made of parts** (`cascade.py`, `Cascade`; built 2026-12-19): speech to
+  text, a fast text model and text to speech, each an adapter of its own
+  (`voice.SpeechToText`, `voice.ChatModel`, `voice.TextToSpeech`), so they can come
+  from three companies. Both kinds of voice stay supported: one speech-to-speech
+  model, or parts. `Cascade(stt=..., chat=..., tts=..., language=...)` is a provider
+  like any other. Its speech-to-text stream is the call's live transcriber; the
+  engine (`CascadeEngine`, `takes_turn_text`) gets the turn's words from the
+  conversation at the end of the turn, then closes its own transcriber's stretch with its
+  optional `finish()` and answers the final words if they hold the turn's start. The engine keeps the conversation as text (each tool result right
+  after its call; one not there yet reads `{"status": "pending"}`), asks the text
+  model once per turn, note or spoken result (silent results ask nothing), and
+  streams its text into speech as it comes. One answer at a time. A barge-in cancels
+  the answer and the speech stream; `reply_heard(ms)` trims the latest answer even
+  when it is already made, because speech is made faster than it is played. The
+  "mm-hm" is said by the TTS. The voice speaks the language the transcriber last
+  heard, else `language`, else English. `Cascade.engine()` makes each call's
+  transcriber with its engine (`own_transcriber`, which `VoiceAddon` uses instead of
+  `provider.transcriber()`), so two calls on one `Cascade` never read each other's
+  words (found by a security review, 2026-12-19).
+  - Soniox (`soniox.py`, extra `soniox` = `websockets`, `SONIOX_API_KEY`; docs read
+    2026-12-19): `SonioxSTT` (`stt-rt-v6`, endpoint detection off, language
+    identification on, `language` as a hint, `context`, `region` eu/jp/in) and
+    `SonioxTTS` (`tts-rt-v2`, voice `Adrian`, 24 kHz, one connection per call and a
+    stream per answer, cancel on barge-in). The transcriber sends a keepalive after
+    15 s without audio (Soniox closes at 20 s, our silence comes every 30 s), opens a
+    new stream when one drops (a new stretch; gives up after 3 in a row without
+    words) and never retries a refused key. A key works only in its project's region.
+  - Text models: `gemini.GeminiChat` (`gemini-3.5-flash-lite`, thinking `minimal`,
+    our own tool call ids, thought signatures sent back) and `openai_chat.OpenAIChat`
+    (Chat Completions, `gpt-5.4-mini`, `reasoning_effort` `none`, `base_url` for any
+    compatible server). Tried with real keys 2026-12-19, our instructions and tools:
+    Gemini called `start_task` 0.40 s after the request and said "Sure, on it." 0.43 s
+    after the result (a plain answer 1.4 s, the first request of the connection);
+    OpenAI 1.1 to 1.4 s, and wrote a long task request in English for a Slovenian
+    question. So Gemini Flash Lite is the one to start with.
+  - Tried live 2026-12-19, Soniox STT + Gemini Flash Lite + Soniox TTS through
+    `VoiceAddon` with `RemoteAudio`, Slovenian speech made by Soniox TTS as the
+    microphone, the fake ACP agent behind it. Soniox TTS: first audio 0.46 to 0.60 s
+    after the first text. Soniox STT: language `sl` heard; the guess lags about
+    0.5 s, and the final words came 0.15 s after `finalize`. The first run heard
+    "Koliko je 2 plus" and answered "Koliko je dva plus koliko?": the turn ends
+    while the last word is still a guess. So the engine now waits for the final
+    words (`finish()`, at most 0.8 s) before it asks the text model, and the turn
+    read "Živjo, koliko je 2 plus 2?". First voice about 1.1 s after the turn ended
+    (1.8 s after the speech; Gemini Live about 0.8 s after the turn). A task: tool
+    called 1.4 s after the turn, "Točno tako, na tem že delam." then the result. The
+    call's output, transcribed again by Soniox, was clear. A barge-in with "Stop,
+    dovolj." over a story paused it, kept the heard part, and the next question
+    ("Kakšno je glavno mesto Francije?") was answered "Pariz".
+  - Not yet: Soniox agent text input (`agent_text`, so the transcriber knows what
+    the assistant says and tells it from the user), which must be timed to playback;
+    CLI options for the parts; Soniox Omnio as a third speech-to-speech provider (its
+    server owns the conversation, like GPT-Live).
 - **Voice engine** (`voice.py`, `VoiceEngine`): `connect`, `send_audio`,
   `start_user_turn` (also cuts off a reply), `end_user_turn`, `say(text)`,
   `deliver_result(call, result, when)`, `close`. Events: `audio`, `user_transcript`,
@@ -327,7 +380,7 @@ after the call ends, because the harness has its own memory.
     you stopped)", and the call ends with a summary line (`Conversation.summary()`:
     median and p90 of that gap, early replies dropped, words per reply, repeated
     openings).
-- Later: OpenAI (Realtime, GPT-Live), Claude with speech in and out, custom models.
+- Later: GPT-Live, Soniox Omnio, Claude with speech in and out, custom models.
 
 ### Harness connector on ACP (checked against the spec, 2026-12-18)
 

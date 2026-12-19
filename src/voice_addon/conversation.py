@@ -601,7 +601,7 @@ class Conversation:
                 self._early = True
                 self._early_events, self._early_frames = [], []
                 self.stats["early"] += 1
-                await self.engine.end_user_turn()
+                await self._end_engine_turn()
             elif kind == "resumed" and self._early:
                 await self._take_back(event["at"])
             elif kind == "end_of_turn":
@@ -611,7 +611,7 @@ class Conversation:
                 early, self._early, self._no_early = self._early, False, False
                 held, self._early_events, self._early_frames = self._early_events, [], []
                 if not early:
-                    await self.engine.end_user_turn()
+                    await self._end_engine_turn()
                 self._gap_due = True
                 self.replying = True
                 self._last_engine = event["at"]
@@ -623,6 +623,13 @@ class Conversation:
                     self.log(f"(your turn ended: {event['reason']})")
                 for held_event in held:  # the early reply, now heard
                     await self.on_engine_event(held_event)
+
+    async def _end_engine_turn(self) -> None:
+        if getattr(self.engine, "takes_turn_text", False):
+            # A voice made of parts hears only words: give it the turn's.
+            await self.engine.end_user_turn(self._live_text())
+        else:
+            await self.engine.end_user_turn()
 
     async def _take_back(self, now: float) -> None:
         """The user went on after an early reply was asked for: drop it unheard."""
@@ -651,6 +658,8 @@ class Conversation:
             return
         if kind == "user_transcript":
             text = event["text"]
+            if event.get("whole"):
+                self._user_text = ""  # all of the turn's words, not a piece of them
             if self._user_text and not self._user_text[-1].isspace() and not text[:1].isspace():
                 text = " " + text  # the words of an earlier piece of the same turn
             self._user_text += text

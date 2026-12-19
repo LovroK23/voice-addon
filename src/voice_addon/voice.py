@@ -9,6 +9,11 @@ provider SDK:
 - ``Provider``: one object that makes both and says which environment variables
   hold its keys. ``voice_addon.providers`` finds providers by name.
 
+A voice can also be put together from parts (``voice_addon.cascade``): speech to text
+(a ``SpeechToText`` that makes ``Transcriber`` streams), a text model that decides what
+to say (``ChatModel``) and text to speech (``TextToSpeech``). Each part comes from an
+adapter, so any mix of providers works.
+
 Events the engine reports through ``on_event``, each a dict with ``type``:
 
 - ``audio``: ``pcm`` (bytes, 16-bit mono at ``output_rate``) to play
@@ -24,7 +29,7 @@ Events the engine reports through ``on_event``, each a dict with ``type``:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -112,7 +117,8 @@ class Provider(Protocol):
     it may ignore those it has no use for, and raises ``ValueError`` when a key is
     missing.
 
-    Optional members: ``transcriber()`` (without it, turns end on pauses alone),
+    Optional members: ``transcriber()`` (without it, turns end on pauses alone; an
+    engine that has an ``own_transcriber``, made for its call, uses that instead),
     ``backchannel(engine)`` (the "mm-hm" in the engine's own voice, 16-bit mono at
     ``engine.output_rate``, or ``None``; without it, a hum made in code is used), and
     a static ``available()`` that says whether its packages are installed.
@@ -123,3 +129,69 @@ class Provider(Protocol):
     voice_id: str  # model and voice, so the "mm-hm" is kept per voice
 
     def engine(self) -> VoiceEngine: ...
+
+
+class SpeechToText(Protocol):
+    """Speech to text for a voice made of parts: makes the live transcriber of a call.
+
+    The transcriber's words are the user's turn. It may also have ``language``, the
+    code of the language it last heard (``None`` until it knows), and
+    ``finish(timeout)``, which closes the current stretch at once and returns its
+    final words (or ``None`` if they do not come in time). The engine calls it when a
+    turn ends, since the last words are often still a guess then.
+    """
+
+    name: str
+    key_variables: tuple[str, ...]
+
+    def transcriber(self) -> Transcriber: ...
+
+
+class ChatModel(Protocol):
+    """The text model of a voice made of parts: what to say, and which tool to call.
+
+    ``reply`` streams one answer to the conversation so far, as events: ``{"type":
+    "text", "text": ...}`` pieces of what to say, and ``{"type": "tool_call", "call":
+    ToolCall}``. ``messages`` are plain dicts, oldest first:
+
+    - ``{"role": "user", "text": ...}``: what the user said, or a note from the system
+    - ``{"role": "assistant", "text": ..., "calls": [ToolCall, ...]}``
+    - ``{"role": "tool", "call": ToolCall, "result": dict}``: right after its call
+    """
+
+    name: str
+    key_variables: tuple[str, ...]
+    model: str
+
+    def reply(
+        self, instructions: str, messages: list[dict[str, Any]], tools: list[ToolSpec]
+    ) -> AsyncIterator[dict[str, Any]]: ...
+
+
+class Speech(Protocol):
+    """One connection to a text-to-speech service, for the length of a call."""
+
+    async def connect(self) -> None: ...
+
+    async def speak(
+        self,
+        text: AsyncIterator[str],
+        on_audio: Callable[[bytes], Any],
+        language: str | None = None,
+    ) -> None:
+        """Say ``text`` as it streams in, handing audio (16-bit mono at the output
+        rate) to ``on_audio``. Returns once all of it was made; cancelling the task
+        stops it at once."""
+
+    async def close(self) -> None: ...
+
+
+class TextToSpeech(Protocol):
+    """Text to speech for a voice made of parts."""
+
+    name: str
+    key_variables: tuple[str, ...]
+    voice_id: str  # model and voice, so the "mm-hm" is kept per voice
+    output_rate: int
+
+    def speech(self) -> Speech: ...

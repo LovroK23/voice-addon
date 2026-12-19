@@ -1183,7 +1183,7 @@ wheels = [
 
 [[package]]
 name = "voice-addon"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -1197,6 +1197,9 @@ gemini = [
 ]
 openai = [
     { name = "openai", extra = ["realtime"] },
+]
+soniox = [
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -1212,8 +1215,9 @@ requires-dist = [
     { name = "livekit", specifier = ">=1.4" },
     { name = "openai", extras = ["realtime"], marker = "extra == 'openai'", specifier = ">=3.70" },
     { name = "sounddevice", specifier = ">=0.5" },
+    { name = "websockets", marker = "extra == 'soniox'", specifier = ">=13" },
 ]
-provides-extras = ["gemini", "openai", "audio", "aec"]
+provides-extras = ["gemini", "openai", "soniox", "audio", "aec"]
 
 [package.metadata.requires-dev]
 dev = [

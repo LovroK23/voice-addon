@@ -148,8 +148,11 @@ class VoiceAddon:
         if self._stop_early:
             self._stop.set()
         engine = self.provider.engine()
+        # An engine made with its own transcriber (a voice made of parts) keeps it.
+        transcriber = getattr(engine, "own_transcriber", None)
         make_transcriber = getattr(self.provider, "transcriber", None)
-        transcriber = make_transcriber() if callable(make_transcriber) else None
+        if transcriber is None and callable(make_transcriber):
+            transcriber = make_transcriber()
         remote = self.audio
         canceller = None
         # The far end of a remote call cancels its own echo; it cannot be done here.
