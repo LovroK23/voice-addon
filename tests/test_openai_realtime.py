@@ -188,7 +188,7 @@ def test_a_barge_in_cancels_and_trims_to_what_was_heard(conn):
         assert (truncate["item_id"], truncate["audio_end_ms"]) == ("i1", 300)
         await engine.handle(audio_delta(ms=100))  # late audio of the cut reply
         await engine.handle({"type": "response.done", "response": {"id": "r1"}})
-        assert [e["type"] for e in events] == ["audio"]  # nothing from the cut reply
+        assert [e["type"] for e in events] == ["audio", "reply_done"]  # no late audio
 
     asyncio.run(go())
 
@@ -229,7 +229,7 @@ def test_the_users_words_come_once(conn):
         await engine.handle({"type": delta, "item_id": "u1", "delta": "there"})
         await engine.handle({"type": done, "item_id": "u1", "transcript": "Hi there"})
         await engine.handle({"type": done, "item_id": "u2", "transcript": "Only at the end"})
-        assert [e["text"] for e in events] == ["Hi ", "there", "Only at the end"]
+        assert [e["text"] for e in events] == ["Hi there", "Only at the end"]
 
     asyncio.run(go())
 

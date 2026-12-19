@@ -29,7 +29,9 @@ from voice_addon.vad import Vad
 from voice_addon.voice import EngineEvent, ToolCall, ToolSpec, When
 
 DEFAULT_MODEL = "gpt-realtime-2.1"
-DEFAULT_TRANSCRIBER = "gpt-live-transcribe"
+DEFAULT_TRANSCRIBER = (
+    "gpt-realtime-whisper"  # about 0.4 s ahead of gpt-live-transcribe (2026-12-19)
+)
 DEFAULT_VOICE = "marin"
 API_RATE = 24000  # the only PCM rate the Realtime API takes
 _HARMLESS = {"response_cancel_not_active", "input_audio_buffer_commit_empty"}
@@ -196,7 +198,6 @@ class OpenAIRealtime:
         self._cancelled: set[str] = set()
         self._audio_item: tuple[str, int] | None = None  # the latest reply audio
         self._audio_ms: dict[str, float] = {}  # how much audio each item has
-        self._transcribed: set[str] = set()  # input items that sent words as deltas
         self._closing = False
 
     # ---------- connection ----------
@@ -266,22 +267,17 @@ class OpenAIRealtime:
                     args = {}
                 call = ToolCall(id=_get(item, "call_id"), name=_get(item, "name"), args=args)
                 await self._emit({"type": "tool_call", "call": call})
-        elif kind == "conversation.item.input_audio_transcription.delta":
-            if _get(event, "delta"):
-                self._transcribed.add(_get(event, "item_id"))
-                await self._emit({"type": "user_transcript", "text": _get(event, "delta")})
         elif kind == "conversation.item.input_audio_transcription.completed":
-            item = _get(event, "item_id")
-            if item not in self._transcribed and _get(event, "transcript"):
+            # The whole turn at once, as Gemini sends it; live words come from the
+            # transcriber, so the deltas are not needed here.
+            if _get(event, "transcript"):
                 await self._emit({"type": "user_transcript", "text": _get(event, "transcript")})
-            self._transcribed.discard(item)
         elif kind == "response.done":
             done_id = _get(_get(event, "response"), "id")
             self._active, self._creating = None, False
-            if done_id in self._cancelled:
-                self._cancelled.discard(done_id)
-            else:
-                await self._emit({"type": "reply_done"})
+            # A cancelled reply ends too, or the next reply would be added to it.
+            self._cancelled.discard(done_id)
+            await self._emit({"type": "reply_done"})
             if self._want_response:
                 await self._create_response()
         elif kind == "error":
