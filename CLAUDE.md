@@ -127,6 +127,12 @@ after the call ends, because the harness has its own memory.
   model gets seven tools: `start_task`, `change_task`, `cancel_task`, `answer_question`,
   `list_tasks`, `task_details`, `end_call`. Results and questions wait in a queue and
   are said when the line is quiet, questions first.
+- **Long tasks:** the loop keeps the latest step of each task (the agent's tool call
+  titles). A task that runs 30 s without news gets a "still working" note, said when
+  the line is quiet and after any other note, then at most every 90 s
+  (`progress_first_ms`, `progress_every_ms`). The step is agent text, so it goes in
+  the `<task-output-…>` tag like a result; news about the task drops a waiting
+  progress note. `list_tasks` gives `latest_step` for running tasks.
 - **Ending the call by voice** (`end_call`): the program says goodbye and exits (code
   0). It needs the user's own words like the task tools. If tasks are still running,
   the first call only says so; the model asks, and once the user agrees it calls

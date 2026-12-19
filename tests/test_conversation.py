@@ -827,3 +827,53 @@ def test_going_on_over_a_fresh_reply_interrupts_at_once():
         assert any("you went on" in line for line in d.lines)
 
     run(go())
+
+
+# ---------- long tasks ----------
+
+
+def test_a_long_task_gets_a_still_working_note_then_rarely():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.harness.on_event({"type": "progress", "task": "t1", "text": "Reading app.log"})
+        await d.run(QUIET, 29000)
+        assert d.engine.said() == []
+        await d.run(QUIET, 1500)
+        [note] = d.engine.said()
+        assert "still running" in note and "Reading app.log" in note
+        await d.engine_event(type="reply_done")
+        await d.run(QUIET, 60000)
+        assert len(d.engine.said()) == 1  # not again so soon
+        await d.run(QUIET, 31000)
+        assert len(d.engine.said()) == 2
+
+    run(go())
+
+
+def test_a_still_working_note_is_dropped_when_the_task_ends():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.run(LOUD, 31000)  # the user talks the whole time
+        assert [n.kind for n in d.talk.pending] == ["progress"]
+        d.harness._tasks[0].status = "done"
+        await d.harness.on_event({"type": "result", "task": "t1", "text": "All fine."})
+        assert [n.kind for n in d.talk.pending] == ["result"]
+
+    run(go())
+
+
+def test_list_tasks_tells_the_latest_step():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.harness.on_event({"type": "progress", "task": "t1", "text": "Reading app.log"})
+        await d.tool("list_tasks")
+        [task] = d.engine.results()[-1][1]["tasks"]
+        assert "Reading app.log" in task["latest_step"]
+
+    run(go())

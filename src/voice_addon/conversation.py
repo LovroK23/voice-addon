@@ -209,6 +209,8 @@ class ConversationConfig:
     interrupt_after_long_ms: float = 1500  # with a transcriber, words decide; this is the cap
     barge_words_wait_ms: float = 700  # after a short sound, wait this long for its words
     fresh_ms: float = 250  # with a transcriber: how fresh words must be to end a turn
+    progress_first_ms: float = 30000  # a task this long without news: say it still works
+    progress_every_ms: float = 90000  # and again after this long, at most
     continue_window_ms: float = 2000  # speech this soon after a turn ends goes on with it
     hold_work_ms: float = 1500  # work tools wait this long after a turn, in case it goes on
     goodbye_wait_ms: float = 2500  # after end_call: wait this long for a goodbye to start
@@ -221,7 +223,7 @@ class ConversationConfig:
 
 @dataclass
 class Note:
-    kind: str  # question, result, failed
+    kind: str  # question, result, failed, progress
     task: int
     text: str
     question_id: str | None = None
@@ -262,6 +264,9 @@ class Conversation:
         self.closed: str | None = None
         self.ended = False  # the user ended the call
         self._ending_at: float | None = None
+        self._step: dict[int, str] = {}  # the latest step of each task, as the agent named it
+        self._news_at: dict[int, float] = {}  # when the user last heard about each task
+        self._updated: set[int] = set()  # tasks that got a "still working" note
         self._held: list[tuple[ToolCall, int, float]] = []  # work tools waiting: call, turn, until
         self._goodbye_heard = False
 
@@ -369,6 +374,7 @@ class Conversation:
         if self.replying and now - self._last_engine > self.config.reply_timeout_ms:
             self.replying = False
         await self._release_held(now)
+        self._queue_progress(now)
         if self._ending_at is not None:
             if self.closed is None:
                 self._finish_ending(now)
@@ -631,6 +637,7 @@ class Conversation:
             if not request:
                 raise LookupError("The request is empty.")
             task_id = await self.harness.submit(request)
+            self._news_at[self._number(task_id)] = self.clock()
             return {"task": self._number(task_id), "status": "started"}
         if call.name == "change_task":
             task = self._task_by_number(args.get("task"))
@@ -646,7 +653,16 @@ class Conversation:
         if call.name == "list_tasks":
             return {
                 "tasks": [
-                    {"task": self._number(t.id), "name": untrusted(t.name, 80), "status": t.status}
+                    {
+                        "task": self._number(t.id),
+                        "name": untrusted(t.name, 80),
+                        "status": t.status,
+                        **(
+                            {"latest_step": output(self._step[self._number(t.id)], 120)}
+                            if t.status == "running" and self._number(t.id) in self._step
+                            else {}
+                        ),
+                    }
                     for t in self.harness.tasks()
                 ]
             }
@@ -701,8 +717,13 @@ class Conversation:
         task = next((t for t in self.harness.tasks() if t.id == event["task"]), None)
         name = untrusted(task.name if task else f"task {n}", 80)
         kind = event["type"]
-        if kind != "progress":
-            self.log(f"(task {n} {kind})")
+        if kind == "progress":
+            if event.get("text"):
+                self._step[n] = str(event["text"])
+            return
+        self.log(f"(task {n} {kind})")
+        # News about the task makes a pending "still working" note stale.
+        self.pending = [x for x in self.pending if not (x.kind == "progress" and x.task == n)]
         if kind == "question":
             options = " / ".join(untrusted(o, 40) for o in event["options"])
             note = Note(
@@ -737,6 +758,32 @@ class Conversation:
                 )
             )
 
+    def _queue_progress(self, now: float) -> None:
+        """A task that runs long without news gets a short "still working" note."""
+        cfg = self.config
+        for task in self.harness.tasks():
+            n = self._number(task.id)
+            if task.status != "running" or n not in self._news_at:
+                continue
+            if any(x.task == n for x in self.pending):
+                continue
+            wait = cfg.progress_every_ms if n in self._updated else cfg.progress_first_ms
+            if now - self._news_at[n] < wait:
+                continue
+            self._news_at[n] = now
+            self._updated.add(n)
+            name = untrusted(task.name, 80)
+            step = self._step.get(n)
+            doing = f" Latest step: {output(step, 120)}." if step else ""
+            self.pending.append(
+                Note(
+                    "progress",
+                    n,
+                    f"[Task {n} ({name}) is still running.{doing} Tell the user in a few "
+                    "words that it is still working. Do not ask anything.]",
+                )
+            )
+
     async def _speak_up(self, now: float) -> None:
         """Say the next waiting note when the line is quiet."""
         if not self.pending or self.in_turn or self._barge is not None or self.speaking:
@@ -752,8 +799,11 @@ class Conversation:
         ready = [n for n in self.pending if not (n.question_id and self._current_question)]
         if not ready:
             return
+        # Progress waits behind everything else.
+        ready.sort(key=lambda x: x.kind == "progress")
         note = ready[0]
         self.pending.remove(note)
+        self._news_at[note.task] = now
         if note.question_id:
             self._current_question = note.question_id
             self._asked_at[note.question_id] = now
