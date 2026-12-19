@@ -1052,3 +1052,42 @@ def test_a_turn_that_cuts_the_assistant_off_gets_no_early_reply():
         assert "end" not in d.engine.kinds()
 
     run(go())
+
+
+def test_progress_waits_while_a_question_is_open():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.assistant_says("Do you want the full log too?", ms=500)
+        await d.engine_event(type="reply_done")
+        await d.run(QUIET, 15000)
+        assert d.engine.said() == []  # no news over an open question
+        await d.user_says("no thanks")
+        await d.run(QUIET, 3000)
+        assert len(d.engine.said()) == 1
+
+    run(go())
+
+
+def test_each_step_of_a_task_is_logged():
+    async def go():
+        d = await Driver().start()
+        await d.user_says("check the logs")
+        await d.tool("start_task", request="check the logs")
+        await d.harness.on_event({"type": "progress", "task": "t1", "text": "Read\x1b app.log"})
+        assert "(task 1: Read app.log)" in d.lines
+
+    run(go())
+
+
+def test_a_tool_call_from_a_reply_the_user_talks_over_is_declined():
+    async def go():
+        d = await Driver().start()
+        await d.run(LOUD, 300)  # the user is talking
+        await d.tool("start_task", request="look at the readme")
+        [(name, result, when)] = d.engine.results()
+        assert name == "start_task" and "went on" in result["error"] and when == "silent"
+        assert d.harness.calls == []
+
+    run(go())

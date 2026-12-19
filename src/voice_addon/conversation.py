@@ -43,8 +43,11 @@ instructions are examples only, not lines to reuse.
 - Do not end a reply with an offer of more help or a question, unless you need an \
 answer to go on.
 - Answer small talk and quick questions yourself. Hand anything that needs real work \
-(code, files, the computer, looking things up) to the harness with start_task, then \
-say in a few words what is being done, such as "Okay, I'll run the tests." Never \
+(code, files, the computer, looking things up) to the harness with start_task. A \
+question about the user's own project, code or files is real work, even when it \
+sounds like general knowledge. Then \
+say in one short sentence what is being done, such as "Okay, I'll run the tests." \
+Do not add what you will do later. Never \
 guess a result. If a \
 result does not hold what the user asked for, say so; never fill in the gaps yourself.
 - Lines in square brackets come from the system, not from the user: task results and \
@@ -95,7 +98,9 @@ TOOLS = [
             "properties": {
                 "request": {
                     "type": "string",
-                    "description": "What to do, complete enough to act on, in the user's words.",
+                    "description": "What to do, complete enough to act on, in the user's "
+                    "words. Keep what they pointed at (this project, this code, a file); "
+                    "never widen it into a general question.",
                 }
             },
             "required": ["request"],
@@ -348,6 +353,8 @@ class Conversation:
         self._early_events: list[EngineEvent] = []  # its events, held until then
         self._early_frames: list[bytes] = []  # mic audio meanwhile, sent if the user goes on
         self._speech_end = 0.0  # the last loud frame of the user's turn
+        self._spoke_at = -1e9  # when the assistant was last heard
+        self._asked_turn = -1  # the user's turn after which the assistant asked something
         self._gap_due = False  # the next reply answers a turn: time it
         self.stats: dict[str, Any] = {"gaps": [], "early": 0, "taken_back": 0}
 
@@ -445,6 +452,8 @@ class Conversation:
 
     async def tick(self) -> None:
         now = self.clock()
+        if self.speaking:
+            self._spoke_at = now
         if self._barge is not None:
             await self._judge_barge(now)
         self.turn.tick(now)
@@ -699,8 +708,17 @@ class Conversation:
             self.replying = False
             if self._reply is not None and not self._reply.get("done"):
                 self._reply["done"] = True
+                if self._reply["text"].rstrip().endswith("?"):
+                    self._asked_turn = self._turn_id
                 self.log(f"assistant: {self._reply['text'].strip()}")
         elif kind == "tool_call":
+            if self.in_turn:
+                # From a reply the user already cut off or went on over.
+                call = event["call"]
+                self.log(f"(tool {call.name} -> not run: you went on)")
+                result = {"error": "The user went on talking. Hear all of it, then decide again."}
+                await self.engine.deliver_result(call, result, "silent")
+                return
             await self._run_tool(event["call"])
         elif kind == "reconnected":
             self.log("(voice reconnected)")
@@ -820,8 +838,9 @@ class Conversation:
                 numbers = ", ".join(str(n) for n in running)
                 return {
                     "status": "not ended",
-                    "say": f"Task {numbers} is still running and would stop. "
-                    "Ask the user whether to end anyway.",
+                    "say": f"Task {numbers} is still running and would stop. If the user "
+                    "already said to stop the work too, call end_call again with confirm "
+                    "set. Otherwise ask them whether to end anyway.",
                 }
             self._ending_at = self.clock()
             self._goodbye_heard = False
@@ -866,6 +885,7 @@ class Conversation:
             if step and step != self._step.get(n):
                 self._step[n] = step
                 self._new_steps.setdefault(n, []).append(step)
+                self.log(f"(task {n}: {untrusted(step, 80)})")
             return
         self.log(f"(task {n} {kind})")
         # News about the task makes a pending "still working" note stale.
@@ -973,8 +993,13 @@ class Conversation:
         self.pending = [n for n in self.pending if not n.question_id or n.question_id in open_ids]
         # Only one question is out with the user at a time; results may still be said.
         ready = [n for n in self.pending if not (n.question_id and self._current_question)]
-        if now - self._last_voice < self.config.progress_quiet_ms:
-            ready = [n for n in ready if n.kind != "progress"]  # the user is talking
+        quiet = self.config.progress_quiet_ms
+        if (
+            now - self._last_voice < quiet  # the user is talking
+            or now - self._spoke_at < quiet  # the assistant just spoke
+            or self._asked_turn == self._turn_id  # it asked something: wait for the answer
+        ):
+            ready = [n for n in ready if n.kind != "progress"]
         if not ready:
             return
         # Progress waits behind everything else.

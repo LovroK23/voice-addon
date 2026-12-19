@@ -289,7 +289,31 @@ after the call ends, because the harness has its own memory.
   outcome. Fillers like "hmm" are not used for this: they promise an answer within
   seconds. Steps are agent text, so they go in the `<task-output-…>` tag like a
   result; news about the task drops a waiting progress note. `list_tasks` gives
-  `latest_step` for running tasks.
+  `latest_step` for running tasks. Each new step is logged as "(task N: step)".
+  Steps come from `ToolCallStart` and from `ToolCallProgress` that carries a title:
+  Claude Code starts every shell step as "Terminal" and sends the command as the new
+  title, so without the update every note said "still in the terminal".
+- **First live call with a real agent** (2026-12-20, the maintainer on the mic, OpenAI
+  voice, Claude Code in this repo), and what it changed:
+  - The task's acknowledgement came 4.2 s after the speech: Claude Code takes about
+    1.9 s to open a session, and `submit` waited for it. `AcpHarness` now opens the
+    next session ahead (`_spare`, begun after `initialize` and after each task; if it
+    failed, a new one is opened then). Replayed: 2.2 to 2.3 s.
+  - The voice answered "how does the voice decide I'm done talking" from its own
+    knowledge, then sent a general research question as the task. The CLI gave it no
+    context, so `VoiceAddon` now tells it, when the caller gives none, the agent's ACP
+    name and, for an agent run as a program, the folder it works in
+    (`addon.agent_context`); the instructions say a question about the user's own
+    project, code or files is work even when it sounds general, and `start_task` asks
+    to keep what the user pointed at. Replayed: the task named the voice-addon project.
+  - A progress note came right after the voice asked "Do you want to end anyway?".
+    Progress now also waits 2 s after the assistant was heard, and not at all after a
+    reply that ends with a question until the user has spoken.
+  - "Stop the task and turn off this chat" still got "end anyway?": `end_call`'s
+    answer now says to call again with `confirm` if the user already said to stop.
+  - A tool call from a reply that was dropped (or cut) while the user still talked
+    ran, and was refused with "the user has not asked"; tool calls that arrive while
+    the user is talking are now declined silently instead.
 - **Ending the call by voice** (`end_call`): the program says goodbye and exits (code
   0). It needs the user's own words like the task tools. If tasks are still running,
   the first call only says so; the model asks, and once the user agrees it calls

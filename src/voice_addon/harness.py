@@ -44,6 +44,7 @@ from acp.schema import (
     PermissionOption,
     RequestPermissionResponse,
     TextContentBlock,
+    ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
 )
@@ -150,6 +151,10 @@ class AcpHarness:
         self._proc: asyncio.subprocess.Process | None = None
         self._conn = None
         self._agent_side: AgentSideConnection | None = None
+        self.agent_info: Implementation | None = None  # the agent's name, as it gives it
+        # A session made ahead, so a task starts without waiting for one: some agents
+        # take seconds to open a session (Claude Code about 2 s).
+        self._spare: asyncio.Future | None = None
 
     # ---------- lifecycle ----------
 
@@ -175,6 +180,7 @@ class AcpHarness:
                 name="voice-addon", title="voice-addon", version=__version__
             ),
         )
+        self.agent_info = init.agent_info
         self.auth_methods = [m.id for m in (init.auth_methods or [])]
         if self.auth_method:
             # Without this an agent logs in however its own settings say, which may be
@@ -185,8 +191,26 @@ class AcpHarness:
                     f"It offers: {', '.join(self.auth_methods)}."
                 )
             await self._conn.authenticate(method_id=self.auth_method)
+        self._make_spare()
+
+    def _make_spare(self) -> None:
+        self._spare = asyncio.ensure_future(self._conn.new_session(cwd=self.cwd, mcp_servers=[]))
+
+    async def _session(self) -> Any:
+        """A new session: the one made ahead if it worked, and the next one is begun."""
+        spare, self._spare = self._spare, None
+        session = None
+        if spare is not None:
+            with contextlib.suppress(Exception):
+                session = await spare
+        if session is None:
+            session = await self._conn.new_session(cwd=self.cwd, mcp_servers=[])
+        self._make_spare()
+        return session
 
     async def close(self) -> None:
+        if self._spare is not None:
+            self._spare.cancel()
         for task in self._tasks.values():
             if task._runner and not task._runner.done():
                 task._runner.cancel()
@@ -205,7 +229,7 @@ class AcpHarness:
 
     async def submit(self, task: str, name: str | None = None) -> str:
         """Start a task in a new session. Returns the task id."""
-        session = await self._conn.new_session(cwd=self.cwd, mcp_servers=[])
+        session = await self._session()
         item = Task(id=session.session_id, name=name or _short_name(task))
         self._tasks[item.id] = item
         item._runner = asyncio.create_task(self._run(item, task))
@@ -299,7 +323,11 @@ class AcpHarness:
             return
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
             item.text += update.content.text
-        elif isinstance(update, ToolCallStart):
+        elif isinstance(update, ToolCallStart) or (
+            # Some agents name the step only once they know it: Claude Code starts
+            # every shell step as "Terminal" and sends the command as a new title.
+            isinstance(update, ToolCallProgress) and update.title
+        ):
             self._emit({"type": "progress", "task": item.id, "text": update.title})
 
     async def _on_permission(

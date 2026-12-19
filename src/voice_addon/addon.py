@@ -224,6 +224,8 @@ class VoiceAddon:
                 raise RuntimeError(f"The agent did not start: {exc}.{where}") from exc
             if log_path is not None:
                 self._log(f"Agent messages go to {log_path}")
+            if talk.context is None:
+                talk.context = agent_context(harness)
             await talk.start()
             speaker.start()
             if mic is not None:
@@ -306,3 +308,23 @@ async def _backchannel(provider: Provider, engine) -> bytes:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(sound)
     return sound or hum(engine.output_rate)
+
+
+def agent_context(harness: Any) -> str | None:
+    """What the voice should know about its agent when the caller said nothing.
+
+    The agent's own name (from ACP), and for an agent run as a program the folder it
+    works in, so a question about "this project" goes to the agent.
+    """
+    from voice_addon.conversation import untrusted
+
+    info = getattr(harness, "agent_info", None)
+    name = untrusted(getattr(info, "title", None) or getattr(info, "name", None) or "", 60)
+    parts = [f"The agent is {name}."] if name else []
+    if getattr(harness, "command", None) is not None:
+        folder = untrusted(Path(harness.cwd).name, 60)
+        parts.append(
+            f'It works on the user\'s computer, in the folder "{folder}". Questions about '
+            "that folder, its project, code or files are work for the agent."
+        )
+    return " ".join(parts) or None

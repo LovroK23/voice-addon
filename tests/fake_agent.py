@@ -20,9 +20,11 @@ from acp.schema import (
     AgentMessageChunk,
     AuthenticateResponse,
     AuthMethodAgent,
+    Implementation,
     PermissionOption,
     PromptResponse,
     TextContentBlock,
+    ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
 )
@@ -42,6 +44,7 @@ class FakeAgent(Agent):
         return InitializeResponse(
             protocol_version=PROTOCOL_VERSION,
             auth_methods=[AuthMethodAgent(id="api-key", name="API key")],
+            agent_info=Implementation(name="fake-agent", title="Fake Agent", version="1"),
         )
 
     async def authenticate(self, method_id: str, **kwargs: Any) -> AuthenticateResponse:
@@ -79,6 +82,19 @@ class FakeAgent(Agent):
                 session_id=session_id,
                 update=ToolCallStart(
                     session_update="tool_call", tool_call_id="t1", title="Working slowly"
+                ),
+            )
+            # The step gets its real name once the agent knows it, as Claude Code does.
+            await self._conn.session_update(
+                session_id=session_id,
+                update=ToolCallProgress(
+                    session_update="tool_call_update", tool_call_id="t1", title="grep -rn TODO"
+                ),
+            )
+            await self._conn.session_update(  # an update without a title is no new step
+                session_id=session_id,
+                update=ToolCallProgress(
+                    session_update="tool_call_update", tool_call_id="t1", status="in_progress"
                 ),
             )
             await cancelled.wait()

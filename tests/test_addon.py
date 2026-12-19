@@ -421,3 +421,20 @@ def test_the_core_imports_no_provider_sdk():
     )
     out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_the_voice_hears_the_agents_name_and_folder():
+    from types import SimpleNamespace
+
+    from voice_addon.addon import agent_context
+
+    harness = SimpleNamespace(
+        agent_info=SimpleNamespace(title="Claude\x1b Code", name="claude"),
+        command=["claude-acp"],
+        cwd="/somewhere/my-project",
+    )
+    context = agent_context(harness)
+    assert "Claude Code" in context and '"my-project"' in context and "\x1b" not in context
+    harness.command = None  # an agent in this process: no folder of its own
+    assert "folder" not in agent_context(harness)
+    assert agent_context(SimpleNamespace(agent_info=None, command=None, cwd="/x")) is None

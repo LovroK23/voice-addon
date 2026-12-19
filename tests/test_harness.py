@@ -102,8 +102,9 @@ def test_cancel_calls_off_without_a_result():
     async def go():
         async with Harness() as t:
             task = await t.h.submit("slow job")
-            await until(lambda: t.of("progress"))
-            assert t.of("progress")[0]["text"] == "Working slowly"
+            await until(lambda: len(t.of("progress")) >= 2)
+            await asyncio.sleep(0.1)
+            assert [e["text"] for e in t.of("progress")] == ["Working slowly", "grep -rn TODO"]
             await t.h.cancel(task)
             await t.h.wait(task)
             assert t.h.tasks()[0].status == "called_off"
@@ -278,3 +279,26 @@ def test_the_harness_takes_a_command_or_an_agent_not_both():
         AcpHarness()
     with pytest.raises(ValueError, match="either"):
         AcpHarness(["agent"], agent=object())
+
+
+def test_a_session_is_made_ahead_and_the_next_one_begun():
+    async def go():
+        async with Harness() as t:
+            spare = t.h._spare
+            assert spare is not None
+            await spare
+            task = await t.h.submit("hello")
+            assert task == spare.result().session_id  # the one made ahead
+            assert t.h._spare is not None and t.h._spare is not spare
+            second = await t.h.submit("hello")
+            assert second != task
+
+    run(go())
+
+
+def test_the_agent_says_who_it_is():
+    async def go():
+        async with Harness() as t:
+            assert t.h.agent_info.title == "Fake Agent"
+
+    run(go())
