@@ -167,10 +167,28 @@ after the call ends, because the harness has its own memory.
   the core got an optional engine hook, `reply_heard(ms)`: the conversation tells
   the engine how much was played, and the engine sends `response.cancel` and
   `conversation.item.truncate`. Live words: a separate transcription session
-  (`intent=transcription`, `gpt-live-transcribe`, no turn detection), committed by
-  our own VAD after 0.6 s of quiet. A session lasts at most 60 minutes and cannot be
-  resumed. Not tried live yet: the account had no credit
-  (`insufficient_quota.credit_balance_exhausted`) on 2026-12-19.
+  (`intent=transcription`, no turn detection), committed by our own VAD after 0.6 s
+  of quiet. A session lasts at most 60 minutes and cannot be resumed.
+  Tried live 2026-12-19, recorded speech, against Gemini on the same recording:
+  - First sound of a plain answer 1.05 s after the commit (0.86 s with
+    `reasoning="low"`, 0.73 s with `gpt-realtime-2.1-mini`).
+  - Live words stream without a commit, but the last word or two only come after
+    one, so the commit on quiet is needed. `gpt-realtime-whisper` is about 0.4 s
+    ahead of `gpt-live-transcribe` with the same text, so it is the default;
+    `delay: "minimal"` put a full stop mid-sentence ("readme. And"), which makes a
+    turn sound finished too early, so the delay stays at its default.
+  - A task: the turn ended 0.83 s after the speech (Gemini 0.81 s).
+  - A barge-in with "Stop." 3 s into a story: cut after 3.2 s heard, the reply
+    trimmed, the next answer right. The cut came 0.9 to 1.2 s after the word began
+    (Gemini 0.46 s), because Whisper's words come later than Gemini's.
+  - The SDK path with Claude Code and echo cancellation answered; the "mm-hm" in
+    `marin` came out at 0.36 s.
+  Two fixes came from it. The model talked before a tool call and again after its
+  result ("Okay, I'll get that started and hand it off to the harness", then "Sure,
+  on it"), so the shared instructions now say to call the tool first and to never
+  mention the harness or tools. And a cancelled reply must still send `reply_done`,
+  or the next reply is added to it in memory. The engine sends the user's words
+  once per turn (from `...transcription.completed`), as Gemini does.
   The "mm-hm" maker is generic now (`backchannel.py`, `ask_for_backchannel`), and the
   `error` engine event is logged.
 - OpenAI also has **GPT-Live** (`gpt-live-1.2`, `v1/live/sessions`): full duplex,
