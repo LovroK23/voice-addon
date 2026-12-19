@@ -5,7 +5,7 @@ from voice_addon import VoiceAddon
 VoiceAddon("npx -y @agentclientprotocol/codex-acp", api_key=key).run()
 """
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 from voice_addon.addon import VoiceAddon
 
