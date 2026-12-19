@@ -124,6 +124,7 @@ class AcpHarness:
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         stderr: Any = None,
+        auth_method: str | None = None,
     ) -> None:
         if not command:
             raise ValueError("command must name the agent program")
@@ -131,6 +132,8 @@ class AcpHarness:
         self.cwd = cwd or os.getcwd()
         self.env = env  # the agent's environment; None: the same as ours
         self.stderr = stderr  # where the agent's own messages go; None: our stderr
+        self.auth_method = auth_method  # the login the agent should use, by its id
+        self.auth_methods: list[str] = []  # the logins the agent offers
         self.on_event = on_event
         self._tasks: dict[str, Task] = {}
         self._questions: dict[str, Question] = {}
@@ -150,13 +153,23 @@ class AcpHarness:
             stderr=self.stderr,
         )
         self._conn = connect_to_agent(_Client(self), self._proc.stdin, self._proc.stdout)
-        await self._conn.initialize(
+        init = await self._conn.initialize(
             protocol_version=PROTOCOL_VERSION,
             client_capabilities=ClientCapabilities(),
             client_info=Implementation(
                 name="voice-addon", title="voice-addon", version=__version__
             ),
         )
+        self.auth_methods = [m.id for m in (init.auth_methods or [])]
+        if self.auth_method:
+            # Without this an agent logs in however its own settings say, which may be
+            # a login that no longer works (Gemini CLI with a personal Google login).
+            if self.auth_methods and self.auth_method not in self.auth_methods:
+                raise ValueError(
+                    f"The agent has no login {self.auth_method!r}. "
+                    f"It offers: {', '.join(self.auth_methods)}."
+                )
+            await self._conn.authenticate(method_id=self.auth_method)
 
     async def close(self) -> None:
         for task in self._tasks.values():

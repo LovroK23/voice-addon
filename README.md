@@ -9,7 +9,7 @@ tells you. It talks to agents over the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so any ACP agent
 works without extra code.
 
-**Status:** early, but usable every day. Tested with Codex and Claude Code. The voice is Gemini Live;
+**Status:** early, but usable every day. Tested with Codex, Claude Code and Gemini CLI. The voice is Gemini Live;
 other voice models can be added behind the same interface.
 
 ## What it does
@@ -48,7 +48,11 @@ voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --cwd path/to/your/p
 |---|---|
 | Codex | `npx -y @agentclientprotocol/codex-acp` |
 | Claude Code | `npx -y @agentclientprotocol/claude-agent-acp` |
-| Gemini CLI | `gemini --acp` |
+| Gemini CLI | `npx -y @google/gemini-cli --acp`, with `--agent-auth gemini-api-key --share-key` |
+
+Gemini CLI logs in however its own settings say. A personal Google login no longer
+works there, so `--agent-auth gemini-api-key` picks the API key, and `--share-key`
+lets it see `GEMINI_API_KEY`. Gemini CLI remembers that choice in its settings.
 
 To type instead of talking, add `--text`.
 
@@ -72,7 +76,8 @@ In async code, `await addon.run_async()`. Without `api_key` it reads `GEMINI_API
 from the environment. The key is for the voice only: `GEMINI_API_KEY` and
 `GOOGLE_API_KEY` are taken out of the agent's environment. For an agent that uses the
 same key itself, pass `share_key_with_agent=True` (`--share-key` on the command line). The other arguments match the options below (`model`, `voice`, `language`,
-`transcriber`, `echo_cancel`, `input_device`, `output_device`, `agent_log`), and
+`transcriber`, `echo_cancel`, `input_device`, `output_device`, `agent_log`,
+`agent_auth`, `share_key_with_agent`), and
 `on_log` gets every line of what is going on.
 
 ## Options
@@ -86,6 +91,7 @@ same key itself, pass `share_key_with_agent=True` (`--share-key` on the command 
 | `--echo-cancel auto\|on\|off` | echo cancellation (default: on when the `aec` extra is installed) |
 | `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
 | `--agent-log` | file for the agent's own messages (default: `~/.cache/voice-addon/agent.log`; `-` shows them in the terminal, `none` drops them) |
+| `--agent-auth` | the login method the agent should use, by the id it offers over ACP |
 | `--share-key` | let the agent see `GEMINI_API_KEY` too |
 | `--text` | type instead of talking |
 
@@ -109,6 +115,9 @@ uv sync --all-extras
 uv run pytest
 uv run ruff check .
 ```
+
+CI runs the tests and ruff on every push. Publishing a GitHub release publishes the
+package to PyPI (`.github/workflows/publish.yml`, trusted publishing).
 
 ## License
 

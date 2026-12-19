@@ -54,8 +54,9 @@ class FakeTranscriber:
 
 
 class FakeHarness:
-    def __init__(self, command, cwd=None, env=None, stderr=None):
+    def __init__(self, command, cwd=None, env=None, stderr=None, auth_method=None):
         self.command, self.cwd, self.env, self.stderr = command, cwd or ".", env, stderr
+        self.auth_method = auth_method
         self.on_event = None
         self.closed = False
         made["harness"] = self
@@ -120,13 +121,19 @@ def test_run_wires_the_parts_and_stop_ends_it(fakes):
     async def go():
         lines = []
         addon = VoiceAddon(
-            "npx -y some-acp-agent", api_key="k", cwd="work", echo_cancel=False, on_log=lines.append
+            "npx -y some-acp-agent",
+            api_key="k",
+            cwd="work",
+            echo_cancel=False,
+            on_log=lines.append,
+            agent_auth="gemini-api-key",
         )
         running = asyncio.create_task(addon.run_async())
         await asyncio.sleep(0.05)
         assert made["engine"].api_key == "k" and made["transcriber"].api_key == "k"
         assert made["harness"].command == ["npx", "-y", "some-acp-agent"]
         assert made["harness"].cwd == "work"
+        assert made["harness"].auth_method == "gemini-api-key"
         addon.stop()
         assert await asyncio.wait_for(running, 2) == "stopped"
         assert made["engine"].closed and made["harness"].closed

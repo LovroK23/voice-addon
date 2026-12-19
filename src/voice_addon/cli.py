@@ -56,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
         help="file for the agent's own messages (default: ~/.cache/voice-addon/agent.log; "
         "- shows them here, none drops them)",
     )
+    parser.add_argument(
+        "--agent-auth",
+        default=None,
+        help='login method the agent should use, e.g. "gemini-api-key" for Gemini CLI',
+    )
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
     parser.add_argument("--input-device", default=None, help="microphone (name or number)")
@@ -73,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     command = shlex.split(args.agent)
     if args.text:
-        return asyncio.run(_text_loop(command, args.cwd))
+        return asyncio.run(_text_loop(command, args.cwd, args.agent_auth))
     transcriber = args.transcriber or "gemini-transcribe-live-1"
     try:
         addon = VoiceAddon(
@@ -88,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
             output_device=_device(args.output_device),
             share_key_with_agent=args.share_key,
             agent_log=_agent_log(args.agent_log),
+            agent_auth=args.agent_auth,
         )
     except ValueError as exc:
         print(f"{exc} Or use --text.", file=sys.stderr)
@@ -120,7 +126,9 @@ def _device(value: str | None):
 TOO_FAST_S = 1.0
 
 
-async def _text_loop(command: list[str], cwd: str | None = None) -> int:
+async def _text_loop(
+    command: list[str], cwd: str | None = None, auth_method: str | None = None
+) -> int:
     # Only one question is on screen at a time, and every answer goes to it by id.
     shown: str | None = None  # id of the question on screen
     shown_at = 0.0  # when it was shown
@@ -160,7 +168,7 @@ async def _text_loop(command: list[str], cwd: str | None = None) -> int:
             print(f"\n[{n}] failed: {safe(event['error'])}")
         # progress stays quiet, as in the design
 
-    harness = AcpHarness(command, on_event=on_event, cwd=cwd)
+    harness = AcpHarness(command, on_event=on_event, cwd=cwd, auth_method=auth_method)
     try:
         await harness.start()
     except (OSError, ValueError) as exc:

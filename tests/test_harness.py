@@ -2,6 +2,7 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
 from acp.schema import PermissionOption
 
 from voice_addon.harness import AcpHarness, pick_option
@@ -219,3 +220,30 @@ def test_answer_goes_only_to_the_open_question():
             assert texts == {b: "chose: no"}
 
     run(go())
+
+
+def test_the_client_can_choose_the_agents_login():
+    async def go(auth_method):
+        h = AcpHarness(FAKE_AGENT, auth_method=auth_method)
+        await h.start()
+        try:
+            task = await h.submit("login?")
+            await asyncio.wait_for(h.wait(task), 10)
+            return h.auth_methods, h.tasks()[0].text
+        finally:
+            await h.close()
+
+    assert asyncio.run(go(None)) == (["api-key"], "login: none")
+    assert asyncio.run(go("api-key")) == (["api-key"], "login: api-key")
+
+
+def test_a_login_the_agent_does_not_offer_is_refused():
+    async def go():
+        h = AcpHarness(FAKE_AGENT, auth_method="oauth")
+        try:
+            with pytest.raises(ValueError, match="It offers: api-key"):
+                await h.start()
+        finally:
+            await h.close()
+
+    asyncio.run(go())

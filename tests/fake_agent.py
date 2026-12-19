@@ -4,6 +4,7 @@ What it does with a prompt:
 - "ask ..."  asks the client for permission, then reports what was chosen
 - "slow ..." starts a tool call and waits until cancelled
 - "boom"     raises an error
+- "login?"   says which login method the client chose ("none" if it did not)
 - anything else: replies "done: <prompt>"
 """
 
@@ -17,6 +18,8 @@ from acp import PROTOCOL_VERSION, Agent, InitializeResponse, NewSessionResponse,
 from acp.interfaces import Client
 from acp.schema import (
     AgentMessageChunk,
+    AuthenticateResponse,
+    AuthMethodAgent,
     PermissionOption,
     PromptResponse,
     TextContentBlock,
@@ -30,12 +33,20 @@ class FakeAgent(Agent):
 
     def __init__(self) -> None:
         self._cancelled: dict[str, asyncio.Event] = {}
+        self._login = "none"
 
     def on_connect(self, conn: Client) -> None:
         self._conn = conn
 
     async def initialize(self, protocol_version: int, **kwargs: Any) -> InitializeResponse:
-        return InitializeResponse(protocol_version=PROTOCOL_VERSION)
+        return InitializeResponse(
+            protocol_version=PROTOCOL_VERSION,
+            auth_methods=[AuthMethodAgent(id="api-key", name="API key")],
+        )
+
+    async def authenticate(self, method_id: str, **kwargs: Any) -> AuthenticateResponse:
+        self._login = method_id
+        return AuthenticateResponse()
 
     async def new_session(self, cwd: str, **kwargs: Any) -> NewSessionResponse:
         return NewSessionResponse(session_id=uuid4().hex)
@@ -58,6 +69,10 @@ class FakeAgent(Agent):
 
         if words.startswith("boom"):
             raise RuntimeError("boom")
+
+        if words == "login?":
+            await self._say(session_id, f"login: {self._login}")
+            return PromptResponse(stop_reason="end_turn")
 
         if "slow" in words.lower():
             await self._conn.session_update(

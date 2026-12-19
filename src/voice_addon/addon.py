@@ -33,6 +33,8 @@ class VoiceAddon:
       variables are taken out of the agent's environment.
     - ``share_key_with_agent``: leave them in, for an agent that uses the same key
       itself (Gemini CLI with an API key).
+    - ``agent_auth``: the login method the agent should use, by the id it offers
+      over ACP, for example ``"gemini-api-key"`` for Gemini CLI.
     - ``cwd``: the folder the agent works in (default: the current folder).
     - ``transcriber``: the live transcription model for turn-taking; ``None`` turns it
       off (turns then end on pauses alone).
@@ -61,6 +63,7 @@ class VoiceAddon:
         on_log: Callable[[str], None] | None = print,
         share_key_with_agent: bool = False,
         agent_log: bool | str | os.PathLike | None = True,
+        agent_auth: str | None = None,
     ) -> None:
         self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
         if not self.command:
@@ -81,6 +84,7 @@ class VoiceAddon:
         self.on_log = on_log
         self.share_key_with_agent = share_key_with_agent
         self.agent_log = agent_log
+        self.agent_auth = agent_auth
         self._stop: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_early = False
@@ -149,7 +153,13 @@ class VoiceAddon:
             stderr = None
         else:
             stderr = asyncio.subprocess.DEVNULL
-        harness = AcpHarness(self.command, cwd=self.cwd, env=self.agent_env(), stderr=stderr)
+        harness = AcpHarness(
+            self.command,
+            cwd=self.cwd,
+            env=self.agent_env(),
+            stderr=stderr,
+            auth_method=self.agent_auth,
+        )
         speaker = Speaker(engine.output_rate, device=self.output_device)
         config = ConversationConfig()
         if canceller is not None:
