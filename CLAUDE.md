@@ -236,10 +236,10 @@ SDK before building on it.
 
 ### Before the first release
 
-CI on GitHub Actions (tests and ruff on every push, trusted publishing to PyPI), check
-that the `voice-addon` name is free on PyPI, try the Claude Code and Gemini CLI
+CI on GitHub Actions (tests and ruff on every push, trusted publishing to PyPI), try the Claude Code and Gemini CLI
 adapters, a demo recording for the README, version 0.1.0. CI waits until just before
-the repo goes public (decided 2026-12-19).
+the repo goes public (decided 2026-12-19). The name `voice-addon` was free on PyPI on
+2026-12-19 (no project under it or its spellings `voice_addon`, `voiceaddon`).
 
 ### Still open, decide along the way
 
