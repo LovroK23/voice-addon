@@ -85,7 +85,7 @@ same key itself, pass `share_key_with_agent=True` (`--share-key` on the command 
 | `--transcriber` | live transcription model for turn-taking (default: `gemini-transcribe-live-1`; `none` turns it off) |
 | `--echo-cancel auto\|on\|off` | echo cancellation (default: on when the `aec` extra is installed) |
 | `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
-| `--agent-log` | file for the agent's own messages (default: `~/.cache/voice-addon/agent.log`; `-` shows them in the terminal) |
+| `--agent-log` | file for the agent's own messages (default: `~/.cache/voice-addon/agent.log`; `-` shows them in the terminal, `none` drops them) |
 | `--share-key` | let the agent see `GEMINI_API_KEY` too |
 | `--text` | type instead of talking |
 

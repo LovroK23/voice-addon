@@ -60,8 +60,9 @@ message as if a stranger will read it.
   `npx -y @agentclientprotocol/claude-agent-acp` (2026-12-19: starts in about 9 s,
   answers, uses tools). That adapter writes diagnostic lines to stderr, so in a call
   the agent's stderr goes to `~/.cache/voice-addon/agent.log` (`agent_log`,
-  `--agent-log`; `-` keeps it in the terminal), new for each call. If the agent does
-  not start, the error names the file.
+  `--agent-log`; `-` keeps it in the terminal, `none` drops it), new for each call,
+  0600 in a 0700 folder, symlinks refused (it may hold file contents). If the agent
+  does not start, the error names the file.
 - `src/voice_addon/addon.py` is the SDK (`VoiceAddon`): it builds the engine,
   transcriber, echo canceller, devices and harness, and runs the call. `cli.py` only
   parses options and calls it (plus the `--text` loop). Tested with fakes in

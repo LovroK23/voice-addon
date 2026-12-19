@@ -40,7 +40,7 @@ class VoiceAddon:
       installed".
     - ``agent_log``: where the agent's own messages (its stderr) go, so they do not
       mix with the conversation: ``True`` for ``~/.cache/voice-addon/agent.log``, a
-      path for another file, ``False`` for the terminal.
+      path for another file, ``"terminal"`` for the terminal, ``False`` for nowhere.
     - ``on_log``: gets every line of what is going on (what was said, tasks, status).
       The lines are safe to print. ``None`` keeps it quiet.
     """
@@ -60,7 +60,7 @@ class VoiceAddon:
         output_device: int | str | None = None,
         on_log: Callable[[str], None] | None = print,
         share_key_with_agent: bool = False,
-        agent_log: bool | str | os.PathLike = True,
+        agent_log: bool | str | os.PathLike | None = True,
     ) -> None:
         self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
         if not self.command:
@@ -92,10 +92,11 @@ class VoiceAddon:
         return {k: v for k, v in os.environ.items() if k not in KEY_VARIABLES}
 
     def agent_log_path(self) -> Path | None:
-        if self.agent_log is False:
-            return None
+        """The log file, or None when the messages go to the terminal or nowhere."""
         if self.agent_log is True:
             return _cache_dir() / "agent.log"
+        if not self.agent_log or self.agent_log == "terminal":
+            return None
         return Path(self.agent_log)
 
     def _log(self, line: str) -> None:
@@ -142,7 +143,13 @@ class VoiceAddon:
             canceller = echo.EchoCanceller(engine.input_rate, engine.output_rate)
         log_path = self.agent_log_path()
         log_file = _open_log(log_path) if log_path is not None else None
-        harness = AcpHarness(self.command, cwd=self.cwd, env=self.agent_env(), stderr=log_file)
+        if log_file is not None:
+            stderr = log_file
+        elif self.agent_log == "terminal":
+            stderr = None
+        else:
+            stderr = asyncio.subprocess.DEVNULL
+        harness = AcpHarness(self.command, cwd=self.cwd, env=self.agent_env(), stderr=stderr)
         speaker = Speaker(engine.output_rate, device=self.output_device)
         config = ConversationConfig()
         if canceller is not None:
@@ -217,9 +224,17 @@ class VoiceAddon:
 
 
 def _open_log(path: Path):
-    """A fresh log file for this call; the caller closes it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return open(path, "w", encoding="utf-8")
+    """A fresh log file for this call, readable by the user only; the caller closes it.
+
+    The agent may print file contents or other private things, so the folder is 0700
+    and the file 0600, and a symlink in its place is refused.
+    """
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with contextlib.suppress(OSError, AttributeError):  # an old file keeps its mode otherwise
+        os.fchmod(fd, 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8")
 
 
 def _cache_dir() -> Path:

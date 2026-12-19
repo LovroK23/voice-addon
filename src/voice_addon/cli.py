@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         "--agent-log",
         default=None,
         help="file for the agent's own messages (default: ~/.cache/voice-addon/agent.log; "
-        "- shows them here)",
+        "- shows them here, none drops them)",
     )
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
@@ -103,10 +103,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _agent_log(value: str | None) -> bool | str:
-    """--agent-log: none for the default file, "-" for the terminal, or a path."""
+    """--agent-log: not given for the default file, "-" for the terminal, "none" for
+    nowhere, or a path."""
     if value is None:
         return True
-    return False if value == "-" else value
+    if value == "-":
+        return "terminal"
+    return False if value.lower() == "none" else value
 
 
 def _device(value: str | None):

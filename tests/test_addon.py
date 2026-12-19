@@ -185,7 +185,8 @@ def test_agent_messages_go_to_a_log_file(fakes, tmp_path):
         running = asyncio.create_task(addon.run_async())
         await asyncio.sleep(0.05)
         log = made["harness"].stderr
-        assert log is not None and log.name == str(tmp_path / "voice-addon" / "agent.log")
+        assert addon.agent_log_path() == tmp_path / "voice-addon" / "agent.log"
+        assert addon.agent_log_path().exists() and not log.closed
         addon.stop()
         await asyncio.wait_for(running, 2)
         assert log.closed
@@ -193,6 +194,7 @@ def test_agent_messages_go_to_a_log_file(fakes, tmp_path):
 
     asyncio.run(go())
     assert VoiceAddon("a", api_key="k", agent_log=False).agent_log_path() is None
+    assert VoiceAddon("a", api_key="k", agent_log="terminal").agent_log_path() is None
     assert str(VoiceAddon("a", api_key="k", agent_log="x.log").agent_log_path()) == "x.log"
 
 
@@ -211,3 +213,50 @@ def test_a_real_agent_writes_its_messages_to_the_file(tmp_path):
     with open(tmp_path / "agent.log", "w") as log:
         asyncio.run(go(log))
     assert "agent noise" in (tmp_path / "agent.log").read_text()
+
+
+def test_the_agent_log_is_private(tmp_path):
+    import os
+    import stat
+    import sys
+
+    from voice_addon.addon import _open_log
+
+    path = tmp_path / "logs" / "agent.log"
+    path.parent.mkdir()
+    path.write_text("old")
+    path.chmod(0o644)
+    with _open_log(path) as log:
+        log.write("new")
+    assert path.read_text() == "new"
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        link = tmp_path / "link.log"
+        os.symlink(tmp_path / "elsewhere", link)
+        with pytest.raises(OSError):
+            _open_log(link)
+        fresh = tmp_path / "new-dir" / "agent.log"
+        _open_log(fresh).close()
+        assert stat.S_IMODE(fresh.parent.stat().st_mode) == 0o700
+
+
+def test_agent_messages_can_go_to_the_terminal_or_nowhere(fakes):
+    async def stderr_for(agent_log):
+        addon = VoiceAddon("a", api_key="k", echo_cancel=False, on_log=None, agent_log=agent_log)
+        running = asyncio.create_task(addon.run_async())
+        await asyncio.sleep(0.05)
+        addon.stop()
+        await asyncio.wait_for(running, 2)
+        return made["harness"].stderr
+
+    assert asyncio.run(stderr_for("terminal")) is None
+    assert asyncio.run(stderr_for(False)) == asyncio.subprocess.DEVNULL
+
+
+def test_the_agent_log_option():
+    from voice_addon.cli import _agent_log
+
+    assert _agent_log(None) is True
+    assert _agent_log("-") == "terminal"
+    assert _agent_log("none") is False
+    assert _agent_log("my.log") == "my.log"
