@@ -6,6 +6,8 @@ Install with ``pip install "voice-addon[gemini]"`` and set ``GEMINI_API_KEY``.
   ``activity_start`` / ``activity_end``, and ``activity_start`` cuts off a reply.
 - Input and output transcription are on.
 - Tools are declared ``NON_BLOCKING``, so the model keeps talking while a task runs.
+- Context window compression and session resumption keep a call going past the
+  limits of one connection.
 """
 
 from __future__ import annotations
@@ -32,7 +34,13 @@ def _genai():
     return genai, types
 
 
-def build_config(instructions: str, tools: list[ToolSpec], voice: str | None, language: str | None):
+def build_config(
+    instructions: str,
+    tools: list[ToolSpec],
+    voice: str | None,
+    language: str | None,
+    handle: str | None = None,
+):
     _, types = _genai()
     speech = None
     if voice or language:
@@ -68,6 +76,8 @@ def build_config(instructions: str, tools: list[ToolSpec], voice: str | None, la
         context_window_compression=types.ContextWindowCompressionConfig(
             sliding_window=types.SlidingWindow()
         ),
+        # Lets the session go on over a new connection (see GeminiLive).
+        session_resumption=types.SessionResumptionConfig(handle=handle),
         speech_config=speech,
     )
 
@@ -98,15 +108,20 @@ def translate(message: Any) -> list[EngineEvent]:
                     "call": ToolCall(id=fc.id or "", name=fc.name or "", args=dict(fc.args or {})),
                 }
             )
-    go_away = getattr(message, "go_away", None)
-    if go_away is not None:
-        events.append({"type": "closed", "reason": f"server is closing ({go_away.time_left})"})
     return events
 
 
 class GeminiLive:
+    """The voice model, over one Live session that survives reconnects.
+
+    A Live connection lasts about ten minutes. Before it ends the server sends
+    ``go_away``; the session lives on and is picked up again on a new connection with
+    the latest resumption handle. That is done between replies, so no reply is cut.
+    """
+
     input_rate = 16000
     output_rate = 24000
+    max_retries = 3
 
     def __init__(
         self,
@@ -122,6 +137,16 @@ class GeminiLive:
         self._session = None
         self._context = None
         self._reader: asyncio.Task | None = None
+        self._on_event: Callable[[EngineEvent], Any] | None = None
+        self._setup: tuple[str, list[ToolSpec]] = ("", [])
+        self._handle: str | None = None  # the latest session resumption handle
+        self._in_activity = False  # activity_start sent, activity_end not yet
+        self._mid_reply = False  # the model is sending a reply
+        self._switch_by: float | None = None  # go_away came: switch before this time
+        self._switching = False
+        self._ready = asyncio.Event()  # not switching connections
+        self._ready.set()
+        self._closing = False
 
     async def connect(
         self,
@@ -129,45 +154,124 @@ class GeminiLive:
         tools: list[ToolSpec],
         on_event: Callable[[EngineEvent], Any],
     ) -> None:
-        client = _client(self.api_key)
-        config = build_config(instructions, tools, self.voice, self.language)
-        self._context = client.aio.live.connect(model=self.model, config=config)
-        self._session = await self._context.__aenter__()
-        self._reader = asyncio.create_task(self._read(on_event))
+        self._on_event = on_event
+        self._setup = (instructions, tools)
+        self._context, self._session = await self._open(None)
+        self._reader = asyncio.create_task(self._read(self._session))
 
-    async def _read(self, on_event: Callable[[EngineEvent], Any]) -> None:
+    async def _open(self, handle: str | None) -> tuple[Any, Any]:
+        client = _client(self.api_key)
+        config = build_config(*self._setup, self.voice, self.language, handle=handle)
+        context = client.aio.live.connect(model=self.model, config=config)
+        return context, await context.__aenter__()
+
+    async def _emit(self, event: EngineEvent) -> None:
+        result = self._on_event(event) if self._on_event else None
+        if asyncio.iscoroutine(result):
+            await result
+
+    async def _read(self, session: Any) -> None:
         reason = "connection ended"
         try:
             while True:
                 # receive() ends after each model turn, so it is called again.
-                async for message in self._session.receive():
-                    for event in translate(message):
-                        result = on_event(event)
-                        if asyncio.iscoroutine(result):
-                            await result
+                async for message in session.receive():
+                    await self._handle_message(message)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the conversation
             reason = f"{type(exc).__name__}: {exc}"
-        result = on_event({"type": "closed", "reason": reason})
-        if asyncio.iscoroutine(result):
-            await result
+        if session is not self._session or self._closing:
+            return  # an old connection after a switch
+        if self._handle and await self._switch():
+            return
+        await self._emit({"type": "closed", "reason": reason})
+
+    async def _handle_message(self, message: Any) -> None:
+        update = getattr(message, "session_resumption_update", None)
+        if update is not None and update.resumable and update.new_handle:
+            self._handle = update.new_handle
+        go_away = getattr(message, "go_away", None)
+        if go_away is not None:
+            left = _seconds(go_away.time_left, default=5.0)
+            self._switch_by = asyncio.get_running_loop().time() + max(left - 1.0, 0.0)
+        for event in translate(message):
+            if event["type"] == "audio":
+                self._mid_reply = True
+            elif event["type"] in ("reply_done", "interrupted"):
+                self._mid_reply = False
+            await self._emit(event)
+        if self._switch_by is not None and self._should_switch():
+            asyncio.create_task(self._switch())
+
+    def _should_switch(self) -> bool:
+        late = asyncio.get_running_loop().time() >= (self._switch_by or 0)
+        return not self._switching and (not self._mid_reply or late)
+
+    async def _switch(self) -> bool:
+        """Move the session to a new connection. True if it worked.
+
+        The server refuses to resume a session that is still connected, so the old
+        connection is closed first. Audio in the gap is dropped; notes and tool results
+        wait for the new connection.
+        """
+        if self._switching or self._closing:
+            return True
+        self._switching = True
+        self._ready.clear()
+        try:
+            old_context, old_reader = self._context, self._reader
+            if old_reader is not None and old_reader is not asyncio.current_task():
+                old_reader.cancel()
+            if old_context is not None:
+                with contextlib.suppress(Exception):
+                    await old_context.__aexit__(None, None, None)
+            for attempt in range(self.max_retries):
+                try:
+                    self._context, self._session = await self._open(self._handle)
+                    break
+                except Exception:  # noqa: BLE001 - try again, then give up
+                    await asyncio.sleep(0.5 * (attempt + 1))
+            else:
+                return False
+            self._switch_by = None
+            self._mid_reply = False
+            self._reader = asyncio.create_task(self._read(self._session))
+            self._switching = False
+            self._ready.set()
+            if self._in_activity:  # the user is talking: open the turn again here
+                await self.start_user_turn()
+            await self._emit({"type": "reconnected"})
+            return True
+        finally:
+            self._switching = False
+            self._ready.set()
+
+    async def _send(self, **kw: Any) -> None:
+        try:
+            await self._session.send_realtime_input(**kw)
+        except Exception:  # while switching, a frame or two may be lost
+            if not self._switching:
+                raise
 
     async def send_audio(self, pcm: bytes) -> None:
         _, types = _genai()
-        await self._session.send_realtime_input(
-            audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={self.input_rate}")
-        )
+        if self._switch_by is not None and self._should_switch():
+            asyncio.create_task(self._switch())
+        await self._send(audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={self.input_rate}"))
 
     async def start_user_turn(self) -> None:
         _, types = _genai()
-        await self._session.send_realtime_input(activity_start=types.ActivityStart())
+        self._in_activity = True
+        await self._send(activity_start=types.ActivityStart())
 
     async def end_user_turn(self) -> None:
         _, types = _genai()
-        await self._session.send_realtime_input(activity_end=types.ActivityEnd())
+        self._in_activity = False
+        await self._send(activity_end=types.ActivityEnd())
 
     async def say(self, text: str) -> None:
+        await self._ready.wait()
         await self._session.send_client_content(
             turns={"role": "user", "parts": [{"text": text}]}, turn_complete=True
         )
@@ -176,6 +280,7 @@ class GeminiLive:
         self, call: ToolCall, result: dict[str, Any], when: When = "silent"
     ) -> None:
         _, types = _genai()
+        await self._ready.wait()
         await self._session.send_tool_response(
             function_responses=[
                 types.FunctionResponse(
@@ -188,6 +293,7 @@ class GeminiLive:
         )
 
     async def close(self) -> None:
+        self._closing = True
         if self._reader is not None:
             self._reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -196,6 +302,18 @@ class GeminiLive:
             with contextlib.suppress(Exception):
                 await self._context.__aexit__(None, None, None)
             self._context = None
+
+
+def _seconds(value: Any, default: float) -> float:
+    """A duration from the API ("12s", "1.5s", a timedelta or a number) in seconds."""
+    if value is None:
+        return default
+    if hasattr(value, "total_seconds"):
+        return float(value.total_seconds())
+    try:
+        return float(str(value).rstrip("s"))
+    except ValueError:
+        return default
 
 
 def _client(api_key: str | None):
@@ -231,6 +349,7 @@ class GeminiTranscriber:
     """
 
     input_rate = 16000
+    max_retries = 3
 
     def __init__(self, model: str = DEFAULT_TRANSCRIBER, api_key: str | None = None) -> None:
         self.model = model
@@ -238,41 +357,80 @@ class GeminiTranscriber:
         self._session = None
         self._context = None
         self._reader: asyncio.Task | None = None
+        self._on_text: Callable[[str, bool], Any] | None = None
+        self._reconnecting = False
+        self._closing = False
         self.alive = False
 
     async def connect(self, on_text: Callable[[str, bool], Any]) -> None:
+        self._on_text = on_text
+        self._context, self._session = await self._open()
+        self.alive = True
+        self._reader = asyncio.create_task(self._read(self._session))
+
+    async def _open(self) -> tuple[Any, Any]:
         client = _client(self.api_key)
-        self._context = client.aio.live.connect(
+        context = client.aio.live.connect(
             model=self.model, config={"input_audio_transcription": {}}
         )
-        self._session = await self._context.__aenter__()
-        self.alive = True
-        self._reader = asyncio.create_task(self._read(on_text))
+        return context, await context.__aenter__()
 
-    async def _read(self, on_text: Callable[[str, bool], Any]) -> None:
+    async def _read(self, session: Any) -> None:
         try:
             while True:
-                async for message in self._session.receive():
+                async for message in session.receive():
+                    if getattr(message, "go_away", None) is not None:
+                        asyncio.create_task(self._reconnect())  # nothing to carry over
                     found = translate_transcript(message)
-                    if found:
-                        result = on_text(*found)
+                    if found and self._on_text is not None:
+                        result = self._on_text(*found)
                         if asyncio.iscoroutine(result):
                             await result
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - turn-taking falls back to pauses alone
-            self.alive = False
+        except Exception:  # noqa: BLE001, S110 - reconnect below, or fall back to pauses
+            pass
+        if session is self._session and not self._closing:
+            await self._reconnect()
+
+    async def _reconnect(self) -> None:
+        if self._reconnecting or self._closing:
+            return
+        self._reconnecting = True
+        try:
+            for attempt in range(self.max_retries):
+                try:
+                    context, session = await self._open()
+                    break
+                except Exception:  # noqa: BLE001 - try again, then give up
+                    await asyncio.sleep(0.5 * (attempt + 1))
+            else:
+                self.alive = False  # turn-taking falls back to pauses alone
+                return
+            old_context, old_reader = self._context, self._reader
+            self._context, self._session = context, session
+            self._reader = asyncio.create_task(self._read(session))
+            if old_reader is not None and old_reader is not asyncio.current_task():
+                old_reader.cancel()
+            if old_context is not None:
+                with contextlib.suppress(Exception):
+                    await old_context.__aexit__(None, None, None)
+        finally:
+            self._reconnecting = False
 
     async def send_audio(self, pcm: bytes) -> None:
+        if self._reconnecting:
+            return  # a moment of audio is lost while the connection is renewed
         _, types = _genai()
         try:
             await self._session.send_realtime_input(
                 audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={self.input_rate}")
             )
-        except Exception:  # noqa: BLE001 - a dead transcriber must not stop the call
-            self.alive = False
+        except Exception:  # noqa: BLE001 - a broken connection must not stop the call
+            asyncio.create_task(self._reconnect())
 
     async def close(self) -> None:
+        self._closing = True
         self.alive = False
         if self._reader is not None:
             self._reader.cancel()

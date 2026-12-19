@@ -556,6 +556,8 @@ class Conversation:
                 self.log(f"assistant: {self._reply['text'].strip()}")
         elif kind == "tool_call":
             await self._run_tool(event["call"])
+        elif kind == "reconnected":
+            self.log("(voice reconnected)")
         elif kind == "closed":
             self.closed = event.get("reason") or "closed"
             self.log(f"(voice engine closed: {self.closed})")

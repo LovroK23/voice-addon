@@ -155,6 +155,15 @@ after the call ends, because the harness has its own memory.
   frames. VAD (`vad.py`): energy with an adaptive floor, no dependencies.
 - Tried with a real key on 2026-12-18, a recorded question instead of the microphone:
   Gemini heard it and answered. The Live API needs `api_version="v1beta"`.
+- **Long calls** (`GeminiLive`): context window compression lifts the 15-minute limit
+  of an audio session, and session resumption carries it over the end of a connection
+  (about 10 minutes). On `go_away` the engine moves to a new connection with the
+  latest handle, between replies (or 1 s before the deadline); a dropped connection
+  with a handle does the same. Checked live 2026-12-19: the server refuses to resume
+  a session that is still connected ("already connected to an existing client"), so
+  the old connection is closed first; audio in that gap is dropped, notes and tool
+  results wait, and an open user turn is started again. The model kept what it was
+  told before the switch. The transcriber simply opens a new connection.
 - **Gemini sends the input transcript only after `activity_end`**, so turn-taking gets
   its words from a **live transcriber** beside it (`Transcriber` in `voice.py`,
   `GeminiTranscriber` with `gemini-transcribe-live-1`, on by default, `--transcriber

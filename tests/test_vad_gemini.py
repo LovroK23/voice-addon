@@ -122,3 +122,110 @@ def test_engine_calls_map_to_the_live_api():
         assert response.scheduling == types.FunctionResponseScheduling.WHEN_IDLE
 
     asyncio.run(go())
+
+
+class ScriptedSession(FakeSession):
+    """A Live session that plays back server messages, then waits or drops."""
+
+    def __init__(self, messages, then="wait"):
+        super().__init__()
+        self.messages = list(messages)
+        self.then = then
+
+    async def receive(self):
+        while self.messages:
+            yield self.messages.pop(0)
+            await asyncio.sleep(0)
+        if self.then == "drop":
+            raise ConnectionError("gone")
+        await asyncio.sleep(3600)
+
+
+class FakeContext:
+    def __init__(self):
+        self.closed = False
+
+    async def __aexit__(self, *exc):
+        self.closed = True
+
+
+def handle_msg(handle):
+    return types.LiveServerMessage(
+        session_resumption_update=types.LiveServerSessionResumptionUpdate(
+            new_handle=handle, resumable=True
+        )
+    )
+
+
+def scripted_engine(sessions):
+    engine = GeminiLive()
+    opened = []
+
+    async def fake_open(handle):
+        opened.append(handle)
+        return FakeContext(), sessions[len(opened) - 1]
+
+    engine._open = fake_open
+    return engine, opened
+
+
+def test_go_away_moves_the_session_to_a_new_connection():
+    async def go():
+        events = []
+        audio = types.LiveServerMessage(
+            server_content=types.LiveServerContent(
+                model_turn=types.Content(
+                    parts=[types.Part(inline_data=types.Blob(data=b"\x01", mime_type="x"))]
+                )
+            )
+        )
+        done = types.LiveServerMessage(server_content=types.LiveServerContent(turn_complete=True))
+        first = ScriptedSession(
+            [
+                handle_msg("h1"),
+                audio,
+                types.LiveServerMessage(go_away=types.LiveServerGoAway(time_left="30s")),
+                done,
+            ]
+        )
+        second = ScriptedSession([])
+        engine, opened = scripted_engine([first, second])
+        await engine.connect("hi", [], events.append)
+        await engine.start_user_turn()  # the user is talking during the switch
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert opened == [None, "h1"]
+        assert engine._session is second
+        assert [e["type"] for e in events] == ["audio", "reply_done", "reconnected"]
+        assert "activity_start" in second.sent[0][1]  # the open turn goes on there
+        await engine.close()
+
+    asyncio.run(go())
+
+
+def test_a_dropped_connection_resumes_or_closes():
+    async def go():
+        events = []
+        engine, opened = scripted_engine(
+            [ScriptedSession([handle_msg("h1")], then="drop"), ScriptedSession([])]
+        )
+        await engine.connect("hi", [], events.append)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert opened == [None, "h1"] and events == [{"type": "reconnected"}]
+        await engine.close()
+
+        events = []
+        engine, opened = scripted_engine([ScriptedSession([], then="drop")])
+        await engine.connect("hi", [], events.append)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert opened == [None]  # no handle yet: nothing to resume
+        assert events[0]["type"] == "closed"
+
+    asyncio.run(go())
+
+
+def test_config_asks_for_resumption():
+    config = build_config("hi", [], None, None, handle="h7")
+    assert config.session_resumption.handle == "h7"
