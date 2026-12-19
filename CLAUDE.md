@@ -158,7 +158,7 @@ after the call ends, because the harness has its own memory.
   Checked 2026-12-19 on a simulated room echo (70 ms, two reflections): the echo fell
   by about 40 dB; with the assistant talking over the user, the live transcriber heard
   the assistant without it and only "Hi there, what is 2 + 2?" with it. Tried on real
-  laptop speakers the same day: it works, no self-interruptions.
+  speakers the same day: it works, no self-interruptions.
 - The "mm-hm" is said in the voice model's own voice: on first use a short Live session
   of its own asks for one (`make_backchannel`), checks that the transcript is only a
   listening sound and that it lasts 0.2 to 1.5 s, trims and lowers it (`soften`, peak
