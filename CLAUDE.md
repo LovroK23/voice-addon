@@ -58,7 +58,14 @@ message as if a stranger will read it.
   Tried against a real agent: Codex through
   `npx -y @agentclientprotocol/codex-acp` (2.16.1), and Claude Code through
   `npx -y @agentclientprotocol/claude-agent-acp` (2026-12-19: starts in about 9 s,
-  answers, uses tools). That adapter writes diagnostic lines to stderr, so in a call
+  answers, uses tools), and Gemini CLI through `npx -y @google/gemini-cli --acp`
+  (0.74.1, 2026-12-19). Gemini CLI logs in as its own settings say; a personal
+  Google login now fails at `session/new` ("no longer supported for Gemini Code Assist
+  for individuals"), so the harness can pick the login over ACP `authenticate`
+  (`auth_method`, SDK `agent_auth`, `--agent-auth gemini-api-key`, with `--share-key`).
+  Gemini CLI then saves that choice in `~/.gemini/settings.json`. Its first start
+  after a download took over 2 minutes; later ones about 2 s. Claude Code's adapter
+  writes diagnostic lines to stderr, so in a call
   the agent's stderr goes to `~/.cache/voice-addon/agent.log` (`agent_log`,
   `--agent-log`; `-` keeps it in the terminal, `none` drops it), new for each call,
   0600 in a 0700 folder, symlinks refused (it may hold file contents). If the agent
@@ -241,8 +248,10 @@ SDK before building on it.
 
 ### Before the first release
 
-CI on GitHub Actions (tests and ruff on every push, trusted publishing to PyPI), try the Gemini CLI adapter, a demo recording for the README, version 0.1.0. CI waits until just before
-the repo goes public (decided 2026-12-19). The name `voice-addon` was free on PyPI on
+A demo recording for the README, version 0.1.0, and on PyPI a trusted publisher for
+`.github/workflows/publish.yml` plus a `pypi` environment in the repo settings. CI
+(`ci.yml`: ruff and tests on Python 3.11 to 3.13, Ubuntu) is in since 2026-12-19; add
+macOS to it once the repo is public, when its minutes are free. The name `voice-addon` was free on PyPI on
 2026-12-19 (no project under it or its spellings `voice_addon`, `voiceaddon`).
 
 ### Still open, decide along the way
