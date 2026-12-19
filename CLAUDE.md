@@ -428,7 +428,10 @@ SDK before building on it.
 
 0.1.0 is on PyPI since 2026-12-19. It still had Gemini settings on `VoiceAddon`
 (`api_key`, `model`) and Gemini as an extra; 0.2.0 moves them into the provider. 0.4.0
-adds `RemoteAudio` and `AcpHarness(agent=...)`, for running on a server. Never
+adds `RemoteAudio` and `AcpHarness(agent=...)`, for running on a server. 0.5.1 (2026-12-20)
+holds the fixes from the first live calls with Claude Code: early replies even when
+the words lag, a session opened ahead, the agent's name and folder for the voice,
+step titles from tool call updates. Never
 publish without the maintainer's go-ahead. A release is published
 by a GitHub release: `publish.yml` builds, tests and uploads it through trusted
 publishing (the `pypi` environment; no token). Still to do: a demo recording for the

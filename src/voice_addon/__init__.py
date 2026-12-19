@@ -9,7 +9,7 @@ The voice comes from a provider (``voice.Provider``): one speech-to-speech model
 a ``Cascade`` made of speech to text, a text model and text to speech.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 from voice_addon.addon import VoiceAddon
 from voice_addon.cascade import Cascade
