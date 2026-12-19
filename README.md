@@ -42,10 +42,6 @@ export GEMINI_API_KEY=...
 voice-addon --agent "npx -y @agentclientprotocol/codex-acp" --cwd path/to/your/project
 ```
 
-Instead of `export`, you can put `GEMINI_API_KEY=...` in a `.env` file in the folder
-you start it from. Only that key is read from the file, and the agent does not get
-it.
-
 `--agent` is the command that starts any ACP agent, for example:
 
 | Agent | `--agent` |
@@ -55,6 +51,29 @@ it.
 | Gemini CLI | `gemini --acp` |
 
 To type instead of talking, add `--text`.
+
+## In your own harness
+
+voice-addon is also a Python SDK. Give it the command that starts your agent and the
+key, however your harness keeps its keys:
+
+```python
+from voice_addon import VoiceAddon
+
+addon = VoiceAddon(
+    "npx -y @agentclientprotocol/codex-acp",
+    api_key=my_settings.gemini_key,
+    cwd="path/to/project",
+)
+addon.run()  # until the user says "turn off this chat"; addon.stop() ends it too
+```
+
+In async code, `await addon.run_async()`. Without `api_key` it reads `GEMINI_API_KEY`
+from the environment. voice-addon uses the key for the voice only and does not put
+it into the agent's environment (a key already in your shell's environment is still
+seen by the agent, as any program you start would see it). The other arguments match the options below (`model`, `voice`, `language`,
+`transcriber`, `echo_cancel`, `input_device`, `output_device`), and `on_log` gets every
+line of what is going on.
 
 ## Options
 

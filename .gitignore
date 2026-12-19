@@ -4,7 +4,6 @@ prototype/
 # Secrets and local config
 .env
 .env.*
-!.env.example
 
 # Python
 __pycache__/

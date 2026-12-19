@@ -1,5 +1,4 @@
 import asyncio
-import os
 import sys
 from pathlib import Path
 
@@ -179,7 +178,7 @@ def test_pick_option_fails_closed():
 
 
 def test_safe_strips_control_and_format_characters():
-    from voice_addon.cli import safe, safe_block
+    from voice_addon.text import safe, safe_block
 
     assert safe("ok\x1b[2J\x1b]0;title\x07 done") == "ok[2J]0;title done"
     assert safe("a\u202eb\u200bc") == "abc"  # bidi override and zero-width space
@@ -220,22 +219,3 @@ def test_answer_goes_only_to_the_open_question():
             assert texts == {b: "chose: no"}
 
     run(go())
-
-
-def test_load_env_reads_only_the_keys(tmp_path, monkeypatch):
-    from voice_addon.cli import load_env
-
-    env = tmp_path / ".env"
-    env.write_text(
-        '# comment\nexport GEMINI_API_KEY="one"\nGOOGLE_API_KEY=keep\n'
-        "NODE_OPTIONS=--require=evil.js\nPATH=/tmp\n"
-    )
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("NODE_OPTIONS", raising=False)
-    path_before = os.environ["PATH"]
-    found = load_env(str(env))
-
-    assert found == {"GEMINI_API_KEY": "one", "GOOGLE_API_KEY": "keep"}  # only the keys
-    assert "GEMINI_API_KEY" not in os.environ  # not handed to the agent subprocess
-    assert "NODE_OPTIONS" not in os.environ
-    assert os.environ["PATH"] == path_before

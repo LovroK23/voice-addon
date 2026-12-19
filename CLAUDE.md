@@ -12,7 +12,8 @@ Everything committed here is public. Write every file, test, fixture and commit
 message as if a stranger will read it.
 
 - No secrets in the repo: no API keys, tokens or passwords in code, tests, fixtures or
-  history. Configuration comes from environment variables, and `.env` is gitignored.
+  history. Keys are passed in code (the SDK's `api_key`) or come from the environment;
+  nothing reads a `.env` file, and `.env` stays gitignored.
 - No private information: no names of people, customers or employers, no internal
   hostnames, IPs or URLs, and no machine paths like `/Users/...`. Use neutral
   placeholders in examples.
@@ -28,10 +29,11 @@ message as if a stranger will read it.
 
 ### How we build
 
-- **A program, not a library.** voice-addon is a standalone program, installed with pip
-  and run next to the harness, for example `voice-addon --agent "gemini --acp"`. It
-  owns the microphone, the speaker and the voice engine. Nobody imports it into their
-  harness code.
+- **An SDK, with a program on top** (changed 2026-12-19). A harness puts a voice on its
+  agent in a few lines: `VoiceAddon(agent_command, api_key=...).run()` (`addon.py`),
+  passing the key however it keeps its keys. The `voice-addon` command is a thin
+  wrapper around it that reads the key from the environment. Either way it owns the
+  microphone, the speaker and the voice engine, and talks to the agent over ACP.
 - **Harnesses connect over ACP.** voice-addon is an
   [Agent Client Protocol](https://agentclientprotocol.com) client. Any ACP agent works
   without code from us: Gemini CLI natively, Claude Code and Codex through adapters.
@@ -55,6 +57,10 @@ message as if a stranger will read it.
   Tried against a real agent: Codex through
   `npx -y @agentclientprotocol/codex-acp` (2.16.1). Claude Code's adapter is
   `@agentclientprotocol/claude-agent-acp`.
+- `src/voice_addon/addon.py` is the SDK (`VoiceAddon`): it builds the engine,
+  transcriber, echo canceller, devices and harness, and runs the call. `cli.py` only
+  parses options and calls it (plus the `--text` loop). Tested with fakes in
+  `tests/test_addon.py`.
 - `src/voice_addon/conversation.py` is the voice loop, tested with a fake engine,
   speaker and clock in `tests/test_conversation.py`. `uv sync --all-extras` installs
   the Gemini and audio extras.
