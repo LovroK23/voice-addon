@@ -38,6 +38,13 @@ def main(argv: list[str] | None = None) -> int:
         help="live transcription model for turn-taking (default: gemini-transcribe-live-1; "
         "none turns it off)",
     )
+    parser.add_argument(
+        "--echo-cancel",
+        choices=["auto", "on", "off"],
+        default="auto",
+        help="take the assistant's voice out of the microphone, so speakers work "
+        "(needs voice-addon[aec]; auto: on when it is installed)",
+    )
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
     parser.add_argument("--input-device", default=None, help="microphone (name or number)")
@@ -101,8 +108,9 @@ def _device(value: str | None):
 
 
 async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str) -> int:
+    from voice_addon import echo
     from voice_addon.audio_io import Microphone, Speaker
-    from voice_addon.conversation import Conversation
+    from voice_addon.conversation import Conversation, ConversationConfig
     from voice_addon.gemini import DEFAULT_MODEL, DEFAULT_TRANSCRIBER, GeminiLive, GeminiTranscriber
 
     engine = GeminiLive(
@@ -114,18 +122,36 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
     transcriber = None
     if (args.transcriber or "").lower() != "none":
         transcriber = GeminiTranscriber(args.transcriber or DEFAULT_TRANSCRIBER, api_key=api_key)
+    canceller = None
+    if args.echo_cancel == "on" or (args.echo_cancel == "auto" and echo.available()):
+        try:
+            canceller = echo.EchoCanceller(engine.input_rate, engine.output_rate)
+        except RuntimeError as exc:
+            print(safe(exc), file=sys.stderr)
+            return 2
     harness = AcpHarness(command, cwd=args.cwd)
     speaker = Speaker(engine.output_rate, device=_device(args.output_device))
+    config = ConversationConfig()
+    if canceller is not None:
+        speaker.on_output = canceller.played
+        # Little echo is left, so the user need not shout over the assistant.
+        config.barge_in_boost = 1.5
     talk = Conversation(
         engine,
         harness,
         speaker,
+        config=config,
         log=lambda line: print(safe(line)),
         backchannel_sound=await _backchannel(engine),
         transcriber=transcriber,
     )
     frames: asyncio.Queue[bytes] = asyncio.Queue()
-    mic = Microphone(engine.input_rate, frames.put_nowait, device=_device(args.input_device))
+    mic = Microphone(
+        engine.input_rate,
+        frames.put_nowait,
+        device=_device(args.input_device),
+        process=canceller.clean if canceller is not None else None,
+    )
 
     async def ticker() -> None:
         while True:
@@ -140,7 +166,16 @@ async def _voice_loop(command: list[str], args: argparse.Namespace, api_key: str
         mic.start()
         ticking = asyncio.create_task(ticker())
         print(f"Agent works in {harness.cwd}")
-        print("Listening. Use headphones for now. Press Ctrl+C to stop.")
+        if canceller is not None:
+            # From a block being played to its echo being heard: both device latencies
+            # and one mic block. The canceller finds the exact delay itself.
+            canceller.set_delay((speaker.latency + mic.latency) * 1000 + 20)
+            print("Listening. Echo cancellation is on. Press Ctrl+C to stop.")
+        else:
+            print(
+                "Listening. Use headphones: echo cancellation is off "
+                '(pip install "voice-addon[aec]"). Press Ctrl+C to stop.'
+            )
         while talk.closed is None:
             try:
                 pcm = await asyncio.wait_for(frames.get(), timeout=1.0)

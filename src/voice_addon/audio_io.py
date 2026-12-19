@@ -1,7 +1,7 @@
 """Microphone and speaker, through sounddevice (PortAudio).
 
-Install with ``pip install "voice-addon[audio]"``. Use headphones for now: there
-is no echo cancellation yet, so the assistant can hear itself from speakers.
+Install with ``pip install "voice-addon[audio]"``. Without echo cancellation
+(``voice-addon[aec]``, see ``echo.py``) use headphones, or the assistant hears itself.
 """
 
 from __future__ import annotations
@@ -24,18 +24,32 @@ def _sounddevice():
 class Microphone:
     """Calls ``on_frame(pcm)`` on the event loop for every 20 ms frame."""
 
-    def __init__(self, rate: int, on_frame: Callable[[bytes], None], device=None) -> None:
+    def __init__(
+        self,
+        rate: int,
+        on_frame: Callable[[bytes], None],
+        device=None,
+        process: Callable[[bytes], bytes] | None = None,
+    ) -> None:
         self.rate = rate
         self.on_frame = on_frame
         self.device = device
+        self.process = process  # runs on the audio thread, e.g. echo cancellation
         self._stream = None
+
+    @property
+    def latency(self) -> float:
+        return float(self._stream.latency) if self._stream is not None else 0.0
 
     def start(self) -> None:
         sd = _sounddevice()
         loop = asyncio.get_running_loop()
 
         def callback(indata, frames, time, status) -> None:
-            loop.call_soon_threadsafe(self.on_frame, bytes(indata))
+            pcm = bytes(indata)
+            if self.process is not None:
+                pcm = self.process(pcm)
+            loop.call_soon_threadsafe(self.on_frame, pcm)
 
         self._stream = sd.RawInputStream(
             samplerate=self.rate,
@@ -65,6 +79,11 @@ class Speaker:
         self._paused = False
         self._stream = None
         self.played = 0  # bytes played since the last clear()
+        self.on_output: Callable[[bytes], None] | None = None  # sees every block played
+
+    @property
+    def latency(self) -> float:
+        return float(self._stream.latency) if self._stream is not None else 0.0
 
     # ---- used by the conversation ----
 
@@ -107,6 +126,8 @@ class Speaker:
                 self.played += take
             if take < want:
                 outdata[take:] = b"\x00" * (want - take)
+            if self.on_output is not None:
+                self.on_output(bytes(outdata))
 
         self._stream = sd.RawOutputStream(
             samplerate=self.rate,

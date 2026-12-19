@@ -11,13 +11,14 @@ without extra code.
 **Status:** early. You can talk to any ACP agent through Gemini Live:
 
 ```sh
-pip install "voice-addon[gemini,audio]"
+pip install "voice-addon[gemini,audio,aec]"
 export GEMINI_API_KEY=...
 voice-addon --agent "gemini --acp"
 ```
 
-Use headphones for now: there is no echo cancellation yet. To type instead of
-talking, add `--text`.
+With the `aec` extra the assistant's voice is taken out of the microphone, so
+speakers work. Without it, use headphones. To type instead of talking, add `--text`.
+Say "turn off this chat" to end.
 
 ## Development
 

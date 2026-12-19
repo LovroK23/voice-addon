@@ -148,8 +148,17 @@ after the call ends, because the harness has its own memory.
   cannot start work by itself. `task_details` and `list_tasks` count as notes too.
 - **Interruptions, first version:** speech of 200 ms while it talks pauses playback,
   600 ms is a real interruption (a stand-in for "3 or more words"), anything shorter
-  resumes. The user must be twice as loud as usual while it talks, because there is no
-  echo cancellation yet: use headphones.
+  resumes. The user must be twice as loud as usual while it talks (1.5 times with echo
+  cancellation), so its own echo is not taken for the user.
+- **Echo cancellation** (`echo.py`, extra `aec`, `--echo-cancel auto|on|off`): the
+  WebRTC audio processing module from `livekit` (Apache-2.0; it brings numpy and
+  protobuf, so it stays an extra). The speaker hands it every block it plays, the mic
+  runs every block through it on the audio thread, with a lock between them; the delay
+  hint is both device latencies plus one block, and it finds the exact delay itself.
+  Checked 2026-12-19 on a simulated room echo (70 ms, two reflections): the echo fell
+  by about 40 dB; with the assistant talking over the user, the live transcriber heard
+  the assistant without it and only "Hi there, what is 2 + 2?" with it. Not yet tried
+  on real speakers.
 - The "mm-hm" is said in the voice model's own voice: on first use a short Live session
   of its own asks for one (`make_backchannel`), checks that the transcript is only a
   listening sound and that it lasts 0.2 to 1.5 s, trims and lowers it (`soften`, peak
