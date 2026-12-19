@@ -54,8 +54,8 @@ class FakeTranscriber:
 
 
 class FakeHarness:
-    def __init__(self, command, cwd=None, env=None):
-        self.command, self.cwd, self.env = command, cwd or ".", env
+    def __init__(self, command, cwd=None, env=None, stderr=None):
+        self.command, self.cwd, self.env, self.stderr = command, cwd or ".", env, stderr
         self.on_event = None
         self.closed = False
         made["harness"] = self
@@ -87,7 +87,7 @@ class FakeDevice:
 
 
 @pytest.fixture
-def fakes(monkeypatch):
+def fakes(monkeypatch, tmp_path):
     from voice_addon import audio_io, gemini, harness
 
     made.clear()
@@ -103,6 +103,7 @@ def fakes(monkeypatch):
     monkeypatch.setattr(addon_module, "_backchannel", no_sound)
     for name in addon_module.KEY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
 
 def test_the_key_is_passed_or_read_from_the_environment(fakes, monkeypatch):
@@ -175,3 +176,38 @@ def test_the_agent_process_really_starts_without_the_key(monkeypatch):
 
     assert asyncio.run(go()) == "none"
     assert AcpHarness(["agent"], env=env).env is env
+
+
+def test_agent_messages_go_to_a_log_file(fakes, tmp_path):
+    async def go():
+        lines = []
+        addon = VoiceAddon("agent", api_key="k", echo_cancel=False, on_log=lines.append)
+        running = asyncio.create_task(addon.run_async())
+        await asyncio.sleep(0.05)
+        log = made["harness"].stderr
+        assert log is not None and log.name == str(tmp_path / "voice-addon" / "agent.log")
+        addon.stop()
+        await asyncio.wait_for(running, 2)
+        assert log.closed
+        assert any("agent.log" in line for line in lines)
+
+    asyncio.run(go())
+    assert VoiceAddon("a", api_key="k", agent_log=False).agent_log_path() is None
+    assert str(VoiceAddon("a", api_key="k", agent_log="x.log").agent_log_path()) == "x.log"
+
+
+def test_a_real_agent_writes_its_messages_to_the_file(tmp_path):
+    import sys
+
+    from voice_addon.harness import AcpHarness
+
+    async def go(log):
+        noisy = "import sys; sys.stderr.write('agent noise'); sys.exit(1)"
+        h = AcpHarness([sys.executable, "-c", noisy], stderr=log)
+        with pytest.raises(Exception):  # noqa: B017 - it exits before ACP starts
+            await h.start()
+        await h.close()
+
+    with open(tmp_path / "agent.log", "w") as log:
+        asyncio.run(go(log))
+    assert "agent noise" in (tmp_path / "agent.log").read_text()

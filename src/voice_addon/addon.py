@@ -38,6 +38,9 @@ class VoiceAddon:
       off (turns then end on pauses alone).
     - ``echo_cancel``: ``True``, ``False``, or ``None`` for "when the aec extra is
       installed".
+    - ``agent_log``: where the agent's own messages (its stderr) go, so they do not
+      mix with the conversation: ``True`` for ``~/.cache/voice-addon/agent.log``, a
+      path for another file, ``False`` for the terminal.
     - ``on_log``: gets every line of what is going on (what was said, tasks, status).
       The lines are safe to print. ``None`` keeps it quiet.
     """
@@ -57,6 +60,7 @@ class VoiceAddon:
         output_device: int | str | None = None,
         on_log: Callable[[str], None] | None = print,
         share_key_with_agent: bool = False,
+        agent_log: bool | str | os.PathLike = True,
     ) -> None:
         self.command = shlex.split(agent) if isinstance(agent, str) else list(agent)
         if not self.command:
@@ -76,6 +80,7 @@ class VoiceAddon:
         self.output_device = output_device
         self.on_log = on_log
         self.share_key_with_agent = share_key_with_agent
+        self.agent_log = agent_log
         self._stop: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_early = False
@@ -85,6 +90,13 @@ class VoiceAddon:
         if self.share_key_with_agent:
             return dict(os.environ)
         return {k: v for k, v in os.environ.items() if k not in KEY_VARIABLES}
+
+    def agent_log_path(self) -> Path | None:
+        if self.agent_log is False:
+            return None
+        if self.agent_log is True:
+            return _cache_dir() / "agent.log"
+        return Path(self.agent_log)
 
     def _log(self, line: str) -> None:
         if self.on_log is not None:
@@ -128,7 +140,9 @@ class VoiceAddon:
         canceller = None
         if self.echo_cancel or (self.echo_cancel is None and echo.available()):
             canceller = echo.EchoCanceller(engine.input_rate, engine.output_rate)
-        harness = AcpHarness(self.command, cwd=self.cwd, env=self.agent_env())
+        log_path = self.agent_log_path()
+        log_file = _open_log(log_path) if log_path is not None else None
+        harness = AcpHarness(self.command, cwd=self.cwd, env=self.agent_env(), stderr=log_file)
         speaker = Speaker(engine.output_rate, device=self.output_device)
         config = ConversationConfig()
         if canceller is not None:
@@ -159,7 +173,13 @@ class VoiceAddon:
 
         ticking = None
         try:
-            await harness.start()
+            try:
+                await harness.start()
+            except Exception as exc:
+                where = f" Its messages are in {log_path}." if log_path else ""
+                raise RuntimeError(f"The agent did not start: {exc}.{where}") from exc
+            if log_path is not None:
+                self._log(f"Agent messages go to {log_path}")
             await talk.start()
             speaker.start()
             mic.start()
@@ -191,7 +211,15 @@ class VoiceAddon:
             if transcriber is not None:
                 await transcriber.close()
             await harness.close()
+            if log_file is not None:
+                log_file.close()
             self._loop = None
+
+
+def _open_log(path: Path):
+    """A fresh log file for this call; the caller closes it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return open(path, "w", encoding="utf-8")
 
 
 def _cache_dir() -> Path:

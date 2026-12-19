@@ -72,8 +72,8 @@ In async code, `await addon.run_async()`. Without `api_key` it reads `GEMINI_API
 from the environment. The key is for the voice only: `GEMINI_API_KEY` and
 `GOOGLE_API_KEY` are taken out of the agent's environment. For an agent that uses the
 same key itself, pass `share_key_with_agent=True` (`--share-key` on the command line). The other arguments match the options below (`model`, `voice`, `language`,
-`transcriber`, `echo_cancel`, `input_device`, `output_device`), and `on_log` gets every
-line of what is going on.
+`transcriber`, `echo_cancel`, `input_device`, `output_device`, `agent_log`), and
+`on_log` gets every line of what is going on.
 
 ## Options
 
@@ -85,6 +85,7 @@ line of what is going on.
 | `--transcriber` | live transcription model for turn-taking (default: `gemini-transcribe-live-1`; `none` turns it off) |
 | `--echo-cancel auto\|on\|off` | echo cancellation (default: on when the `aec` extra is installed) |
 | `--input-device`, `--output-device` | microphone and speaker, by name or number; `--list-devices` lists them |
+| `--agent-log` | file for the agent's own messages (default: `~/.cache/voice-addon/agent.log`; `-` shows them in the terminal) |
 | `--share-key` | let the agent see `GEMINI_API_KEY` too |
 | `--text` | type instead of talking |
 

@@ -50,6 +50,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="let the agent see GEMINI_API_KEY too (for an agent that uses the same key)",
     )
+    parser.add_argument(
+        "--agent-log",
+        default=None,
+        help="file for the agent's own messages (default: ~/.cache/voice-addon/agent.log; "
+        "- shows them here)",
+    )
     parser.add_argument("--voice", default=None, help="voice name of the voice model")
     parser.add_argument("--language", default=None, help="language code, e.g. en-US")
     parser.add_argument("--input-device", default=None, help="microphone (name or number)")
@@ -81,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             input_device=_device(args.input_device),
             output_device=_device(args.output_device),
             share_key_with_agent=args.share_key,
+            agent_log=_agent_log(args.agent_log),
         )
     except ValueError as exc:
         print(f"{exc} Or use --text.", file=sys.stderr)
@@ -93,6 +100,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("Bye." if reason in ("ended by the user", "stopped") else f"Ended: {safe(reason)}")
     return 0 if reason in ("ended by the user", "stopped") else 1
+
+
+def _agent_log(value: str | None) -> bool | str:
+    """--agent-log: none for the default file, "-" for the terminal, or a path."""
+    if value is None:
+        return True
+    return False if value == "-" else value
 
 
 def _device(value: str | None):
